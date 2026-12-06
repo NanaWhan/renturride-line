@@ -1,0 +1,98 @@
+import { z } from 'zod';
+import { runTurn, type ToolRegistry } from './agent/runner.js';
+import { applyInterrupt, CallSession, type CallRole } from './agent/session.js';
+import type { LlmProvider } from './llm/types.js';
+import type { TurnLog } from './metrics.js';
+
+export interface RelaySocket {
+  send(data: string): void;
+  close(): void;
+  on(event: string, listener: (...args: any[]) => void): unknown;
+}
+
+export interface RelayDeps {
+  provider: LlmProvider;
+  toolsFor(role: CallRole): ToolRegistry;
+  systemFor(role: CallRole): string;
+  logTurn(entry: TurnLog): void;
+  logEvent(entry: Record<string, unknown>): void;
+}
+
+const relayMessage = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('setup'),
+    callSid: z.string().min(1),
+    from: z.string().optional(),
+    to: z.string().optional(),
+    customParameters: z.record(z.string(), z.string()).optional(),
+  }),
+  z.object({ type: z.literal('prompt'), voicePrompt: z.string(), last: z.boolean().optional() }),
+  z.object({ type: z.literal('interrupt'), utteranceUntilInterrupt: z.string().default(''), durationUntilInterruptMs: z.number().optional() }),
+  z.object({ type: z.literal('dtmf'), digit: z.string().min(1) }),
+  z.object({ type: z.literal('error'), description: z.string() }),
+]);
+
+function parse(raw: unknown): z.infer<typeof relayMessage> | null {
+  try {
+    const text = Buffer.isBuffer(raw) ? raw.toString('utf8') : String(raw);
+    const result = relayMessage.safeParse(JSON.parse(text));
+    return result.success ? result.data : null;
+  } catch {
+    return null;
+  }
+}
+
+export function handleRelaySocket(socket: RelaySocket, deps: RelayDeps): { session(): CallSession | undefined } {
+  let session: CallSession | undefined;
+  const send = (msg: object) => socket.send(JSON.stringify(msg));
+
+  const startTurn = (current: CallSession, userText: string) => {
+    current.abort();
+    current.history.push({ role: 'user', content: userText });
+    runTurn(current, deps.provider, deps.toolsFor(current.role), send, {
+      system: deps.systemFor(current.role),
+      log: deps.logTurn,
+    }).catch((error: unknown) => {
+      deps.logEvent({ event: 'relay_turn_failed', callSid: current.callSid, message: error instanceof Error ? error.message : String(error) });
+    });
+  };
+
+  socket.on('message', (raw: unknown) => {
+    const msg = parse(raw);
+    if (!msg) {
+      deps.logEvent({ event: 'relay_bad_message', callSid: session?.callSid });
+      return;
+    }
+    if (msg.type === 'setup') {
+      const role = msg.customParameters?.role ?? 'renter';
+      if (role !== 'renter' && role !== 'owner') {
+        deps.logEvent({ event: 'relay_bad_role', callSid: msg.callSid, role });
+        socket.close();
+        return;
+      }
+      session = new CallSession(msg.callSid, role);
+      if (msg.from) session.facts.callerPhone = msg.from;
+      return;
+    }
+    if (msg.type === 'error') {
+      deps.logEvent({ event: 'relay_error', description: msg.description });
+      return;
+    }
+    if (!session) {
+      deps.logEvent({ event: 'relay_no_session', type: msg.type });
+      return;
+    }
+    if (msg.type === 'prompt') {
+      if (msg.last === false) return;
+      startTurn(session, msg.voicePrompt);
+    } else if (msg.type === 'interrupt') {
+      applyInterrupt(session, msg.utteranceUntilInterrupt);
+    } else {
+      startTurn(session, `The caller pressed ${msg.digit}.`);
+    }
+  });
+
+  socket.on('close', () => session?.abort());
+
+  return { session: () => session };
+}

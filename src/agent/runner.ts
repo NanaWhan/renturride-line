@@ -1,0 +1,112 @@
+import type { LlmProvider, ToolCall, ToolSpec } from '../llm/types.js';
+import { logTurn, type TurnLog } from '../metrics.js';
+import type { CallSession } from './session.js';
+
+export type { TurnLog } from '../metrics.js';
+
+export type ToolRegistry = Record<string, { spec: ToolSpec; run(args: Record<string, unknown>, session: CallSession): Promise<string> }>;
+
+export type RelayText = { type: 'text'; token: string; last: boolean };
+
+export interface RunTurnOptions {
+  system: string;
+  log?: (entry: TurnLog) => void;
+  fillerMs?: number;
+  maxToolRounds?: number;
+}
+
+export const FILLER = 'One moment. ';
+export const TOO_MANY_TOOLS = "Sorry, I couldn't finish that. Could you say it again?";
+export const PROVIDER_FAILED = "Sorry, I'm having trouble right now. Could you say that again?";
+
+async function runTool(tools: ToolRegistry, call: ToolCall, session: CallSession): Promise<string> {
+  const tool = tools[call.name];
+  if (!tool) return `Error: no tool named ${call.name}.`;
+  try {
+    return await tool.run(call.args, session);
+  } catch (error) {
+    return `Error: ${call.name} failed: ${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
+export async function runTurn(
+  session: CallSession,
+  provider: LlmProvider,
+  tools: ToolRegistry,
+  send: (msg: RelayText) => void,
+  options: RunTurnOptions,
+): Promise<void> {
+  const signal = session.startTurn();
+  const maxToolRounds = options.maxToolRounds ?? 4;
+  const log = options.log ?? ((entry) => void logTurn(entry).catch(() => undefined));
+  const specs = Object.values(tools).map((t) => t.spec);
+  const startedAt = Date.now();
+  let firstTokenAt: number | null = null;
+  let sentAny = false;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let toolRounds = 0;
+  let error: string | undefined;
+
+  const speak = (token: string) => {
+    sentAny = true;
+    send({ type: 'text', token, last: false });
+  };
+  const filler = setTimeout(() => {
+    if (!sentAny && !signal.aborted) speak(FILLER);
+  }, options.fillerMs ?? 1500);
+
+  try {
+    for (;;) {
+      const assistant = { role: 'assistant' as const, content: '' };
+      let calls: ToolCall[] | null = null;
+      for await (const event of provider.stream(session.trimmedMessages(options.system), specs, signal)) {
+        if (signal.aborted) return;
+        if (event.type === 'text') {
+          if (assistant.content === '') session.history.push(assistant);
+          assistant.content += event.delta;
+          firstTokenAt ??= Date.now();
+          speak(event.delta);
+        } else if (event.type === 'tool_calls') {
+          calls = event.calls;
+        } else {
+          inputTokens += event.usage.inputTokens;
+          outputTokens += event.usage.outputTokens;
+        }
+      }
+      if (signal.aborted) return;
+      if (!calls) break;
+      if (toolRounds >= maxToolRounds) {
+        speak(TOO_MANY_TOOLS);
+        break;
+      }
+      toolRounds++;
+      session.history.push({ role: 'assistant', toolCalls: calls });
+      for (const call of calls) {
+        const content = await runTool(tools, call, session);
+        if (signal.aborted) return;
+        session.history.push({ role: 'tool', toolCallId: call.id, name: call.name, content });
+      }
+    }
+    send({ type: 'text', token: '', last: true });
+  } catch (caught) {
+    if (signal.aborted) return;
+    error = caught instanceof Error ? caught.message : String(caught);
+    speak(PROVIDER_FAILED);
+    send({ type: 'text', token: '', last: true });
+  } finally {
+    clearTimeout(filler);
+    log({
+      callSid: session.callSid,
+      role: session.role,
+      turn: session.turn,
+      provider: provider.name,
+      msToFirstToken: firstTokenAt === null ? null : firstTokenAt - startedAt,
+      inputTokens,
+      outputTokens,
+      toolRounds,
+      interrupted: signal.aborted,
+      ...(error !== undefined ? { error } : {}),
+    });
+  }
+}
