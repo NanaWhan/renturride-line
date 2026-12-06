@@ -19,3 +19,16 @@ describe('loadConfig', () => {
     expect(() => loadConfig({ ...testEnv, OWNER_TARGET_FOR_PHONE_CALLERS: '0244123456' })).toThrowError(/OWNER_TARGET_FOR_PHONE_CALLERS/);
   });
 });
+
+describe('loadChatConfig', async () => {
+  const { loadChatConfig } = await import('../src/config.js');
+
+  it('needsOnlyModelAndBackendKeys', () => {
+    const cfg = loadChatConfig({ GROQ_API_KEY: 'g', GEMINI_API_KEY: 'm', GEMINI_MODEL: 'flash', BACKEND_BASE_URL: 'http://localhost:5000', VOICE_SERVICE_TOKEN: 't' });
+    expect(cfg.GROQ_MODEL).toBe('gpt-oss-120b');
+  });
+
+  it('listsMissingChatKeys', () => {
+    expect(() => loadChatConfig({})).toThrow(/BACKEND_BASE_URL/);
+  });
+});

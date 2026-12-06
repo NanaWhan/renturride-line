@@ -27,11 +27,30 @@ const schema = z.object({
 
 export type Config = z.infer<typeof schema>;
 
-export function loadConfig(env: NodeJS.ProcessEnv): Config {
-  const result = schema.safeParse(env);
+const chatSchema = schema.pick({
+  GROQ_API_KEY: true,
+  GROQ_MODEL: true,
+  GEMINI_API_KEY: true,
+  GEMINI_MODEL: true,
+  BACKEND_BASE_URL: true,
+  VOICE_SERVICE_TOKEN: true,
+});
+
+export type ChatConfig = z.infer<typeof chatSchema>;
+
+function parseOrThrow<T>(parser: z.ZodType<T>, env: NodeJS.ProcessEnv): T {
+  const result = parser.safeParse(env);
   if (!result.success) {
     const problems = result.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`);
     throw new Error(`Invalid configuration:\n${problems.join('\n')}`);
   }
   return result.data;
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv): Config {
+  return parseOrThrow(schema, env);
+}
+
+export function loadChatConfig(env: NodeJS.ProcessEnv): ChatConfig {
+  return parseOrThrow(chatSchema, env);
 }

@@ -2,12 +2,14 @@ import formbody from '@fastify/formbody';
 import websocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { systemPromptFor } from './agent/prompts.js';
+import { BackendClient } from './backend/client.js';
 import type { Config } from './config.js';
 import { FallbackProvider } from './llm/fallback.js';
 import { GeminiProvider } from './llm/gemini.js';
 import { GroqProvider } from './llm/groq.js';
 import { logTurn } from './metrics.js';
 import { handleRelaySocket, type RelayDeps } from './relay.js';
+import { renterTools } from './tools/renter.js';
 import { renterTwiml } from './twilio/twiml.js';
 import { isValidTwilioRequest } from './twilio/verify.js';
 
@@ -26,10 +28,11 @@ function signedBody(cfg: Config, req: FastifyRequest): Record<string, string> | 
 }
 
 function defaultDeps(cfg: Config): RelayDeps {
+  const renter = renterTools(BackendClient.fromConfig(cfg));
   return {
     provider: new FallbackProvider(GroqProvider.fromConfig(cfg), GeminiProvider.fromConfig(cfg)),
-    toolsFor: () => ({}),
-    systemFor: systemPromptFor,
+    toolsFor: (role) => (role === 'renter' ? renter : {}),
+    systemFor: (role) => systemPromptFor(role),
     logTurn: (entry) => void logTurn(entry).catch(() => undefined),
     logEvent: (entry) => console.log(JSON.stringify(entry)),
   };

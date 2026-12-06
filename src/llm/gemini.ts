@@ -37,7 +37,7 @@ export class GeminiProvider implements LlmProvider {
     private readonly model: string,
   ) {}
 
-  static fromConfig(cfg: Config): GeminiProvider {
+  static fromConfig(cfg: Pick<Config, 'GEMINI_API_KEY' | 'GEMINI_MODEL'>): GeminiProvider {
     return new GeminiProvider(new GoogleGenAI({ apiKey: cfg.GEMINI_API_KEY }), cfg.GEMINI_MODEL);
   }
 

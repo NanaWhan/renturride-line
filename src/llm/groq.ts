@@ -38,7 +38,7 @@ export class GroqProvider implements LlmProvider {
     private readonly model: string,
   ) {}
 
-  static fromConfig(cfg: Config): GroqProvider {
+  static fromConfig(cfg: Pick<Config, 'GROQ_API_KEY' | 'GROQ_MODEL'>): GroqProvider {
     const openai = new OpenAI({ apiKey: cfg.GROQ_API_KEY, baseURL: GROQ_BASE_URL });
     return new GroqProvider(openai, cfg.GROQ_MODEL);
   }

@@ -1,0 +1,18 @@
+import { describe, expect, it } from 'vitest';
+import { systemPromptFor } from '../../src/agent/prompts.js';
+
+describe('systemPromptFor', () => {
+  const now = new Date('2026-12-07T09:15:00Z');
+
+  it('renterPromptStatesTodayAndRules', () => {
+    const prompt = systemPromptFor('renter', now);
+    expect(prompt).toContain('Today is Monday 7 December 2026, 09:15 Ghana time (UTC).');
+    expect(prompt).toContain('AI assistant');
+    expect(prompt).toMatch(/read the exact dates and times back/i);
+    expect(prompt).toMatch(/never invent/i);
+  });
+
+  it('ownerPromptDisclosesAi', () => {
+    expect(systemPromptFor('owner', now)).toContain('AI assistant');
+  });
+});
