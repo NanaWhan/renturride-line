@@ -29,6 +29,12 @@ function signatureOf(req: FastifyRequest): string | undefined {
   return Array.isArray(signature) ? signature[0] : signature;
 }
 
+function clientIp(cfg: Config, req: FastifyRequest): string {
+  if (!cfg.CLIENT_IP_HEADER) return req.ip;
+  const value = req.headers[cfg.CLIENT_IP_HEADER];
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : req.ip;
+}
+
 function signedBody(cfg: Config, req: FastifyRequest): Record<string, string> | null {
   const params = (req.body ?? {}) as Record<string, string>;
   return isValidTwilioRequest(cfg, publicUrl(cfg, req), params, signatureOf(req)) ? params : null;
@@ -108,7 +114,7 @@ export async function buildServer(
     if (given === undefined ? role === 'owner' : typeof given !== 'string' || !PAIR_PATTERN.test(given)) {
       return reply.code(400).send({ error: 'bad_pair' });
     }
-    if (!tokenLimiter.allow(req.ip)) {
+    if (!tokenLimiter.allow(clientIp(cfg, req))) {
       deps.logEvent({ event: 'token_rate_limited', role });
       return reply.code(429).send({ error: 'rate_limited' });
     }
