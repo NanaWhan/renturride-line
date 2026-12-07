@@ -1,4 +1,9 @@
 import type { BackendClient } from './backend/client.js';
+import { maskPhonesIn } from './phone.js';
+
+function errorText(error: unknown): string {
+  return maskPhonesIn(error instanceof Error ? error.message : String(error));
+}
 
 export type OwnerResult = { outcome: 'yes' } | { outcome: 'no'; busyUntil?: string } | { outcome: 'no_answer' };
 
@@ -103,7 +108,7 @@ export class Coordinator {
           this.deps.log({
             event: 'owner_call_failed',
             bookingId: request.bookingId,
-            message: error instanceof Error ? error.message : String(error),
+            message: errorText(error),
           });
           entry.settle({ outcome: 'no_answer' });
           void this.resolve(request.bookingId, { outcome: 'no_answer' });
@@ -141,7 +146,7 @@ export class Coordinator {
           bookingId,
           outcome: result.outcome,
           attempt,
-          message: error instanceof Error ? error.message : String(error),
+          message: errorText(error),
         });
         if (attempt < attempts) {
           await new Promise((wake) => setTimeout(wake, this.deps.retryDelayMs ?? 1000));
@@ -165,7 +170,13 @@ export class Coordinator {
     if (result.outcome !== 'no_answer') entry.answered = result.outcome;
     const renterWasWaiting = !entry.settled && !entry.renterGone;
     entry.settle(result);
-    if (result.outcome === 'yes' && !renterWasWaiting) await this.sendLinkDirectly(bookingId);
+    if (result.outcome !== 'no_answer' && !renterWasWaiting) {
+      if (entry.callback) {
+        if (!entry.callback.kind) await this.callBackRenter(bookingId, entry.callback, result.outcome);
+      } else if (result.outcome === 'yes') {
+        await this.sendLinkDirectly(bookingId);
+      }
+    }
     return { status: 'recorded' };
   }
 
@@ -188,33 +199,7 @@ export class Coordinator {
     entry.final = true;
     entry.answered = outcome;
     entry.settle({ outcome });
-
-    let kind: CallbackKind = outcome;
-    if (outcome === 'yes') {
-      try {
-        const link = await this.deps.backend.paymentLink(bookingId);
-        if (!link.ok) {
-          kind = 'expired';
-          this.deps.log({ event: 'payment_link_refused', bookingId, code: link.code });
-        }
-      } catch (error) {
-        kind = 'link_failed';
-        this.deps.log({ event: 'payment_link_failed', bookingId, message: error instanceof Error ? error.message : String(error) });
-      }
-    }
-    callback.kind = kind;
-
-    if (!this.deps.placeRenterCall) {
-      this.deps.log({ event: 'renter_callback_failed', bookingId, message: 'no renter dialler configured' });
-      return 'failed';
-    }
-    try {
-      await this.deps.placeRenterCall(callback.target, bookingId);
-      return 'called_back';
-    } catch (error) {
-      this.deps.log({ event: 'renter_callback_failed', bookingId, message: error instanceof Error ? error.message : String(error) });
-      return 'failed';
-    }
+    return this.callBackRenter(bookingId, callback, outcome);
   }
 
   onRenterHangup(renterCallSid: string): void {
@@ -231,6 +216,36 @@ export class Coordinator {
     return this.ownerCalls.get(callSid);
   }
 
+  private async callBackRenter(bookingId: string, callback: Callback, outcome: 'yes' | 'no'): Promise<LinkAnswerStatus> {
+    callback.kind = outcome;
+    let kind: CallbackKind = outcome;
+    if (outcome === 'yes') {
+      try {
+        const link = await this.deps.backend.paymentLink(bookingId);
+        if (!link.ok) {
+          kind = 'expired';
+          this.deps.log({ event: 'payment_link_refused', bookingId, code: link.code });
+        }
+      } catch (error) {
+        kind = 'link_failed';
+        this.deps.log({ event: 'payment_link_failed', bookingId, message: errorText(error) });
+      }
+    }
+    callback.kind = kind;
+
+    if (!this.deps.placeRenterCall) {
+      this.deps.log({ event: 'renter_callback_failed', bookingId, message: 'no renter dialler configured' });
+      return 'failed';
+    }
+    try {
+      await this.deps.placeRenterCall(callback.target, bookingId);
+      return 'called_back';
+    } catch (error) {
+      this.deps.log({ event: 'renter_callback_failed', bookingId, message: errorText(error) });
+      return 'failed';
+    }
+  }
+
   private async sendLinkDirectly(bookingId: string): Promise<void> {
     try {
       const link = await this.deps.backend.paymentLink(bookingId);
@@ -238,7 +253,7 @@ export class Coordinator {
         link.ok ? { event: 'payment_link_sent_after_late_yes', bookingId } : { event: 'payment_link_refused', bookingId, code: link.code },
       );
     } catch (error) {
-      this.deps.log({ event: 'payment_link_failed', bookingId, message: error instanceof Error ? error.message : String(error) });
+      this.deps.log({ event: 'payment_link_failed', bookingId, message: errorText(error) });
     }
   }
 

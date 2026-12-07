@@ -79,7 +79,13 @@
         <button id="renter-call" type="button">Call</button>
         <button id="renter-hangup" class="secondary" type="button" disabled>Hang up</button>
         <p class="status" id="renter-status">Ready</p>
-        <p class="note">Your browser will ask for the microphone when you press Call.</p>
+        <div id="renter-incoming" hidden>
+          <button id="renter-answer" type="button">Answer</button>
+        </div>
+        <p class="note">
+          Your browser will ask for the microphone when you press Call. If the assistant books a call back, this phone rings after you hang
+          up.
+        </p>
       </section>
       <section class="phone" id="owner-panel">
         <h2>Owner phone</h2>

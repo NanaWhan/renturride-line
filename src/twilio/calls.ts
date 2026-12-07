@@ -1,5 +1,6 @@
 import twilio from 'twilio';
 import type { Config } from '../config.js';
+import { maskPhone } from '../phone.js';
 
 export type CreateCall = (params: {
   to: string;
@@ -25,7 +26,7 @@ export function ownerCallPlacer(
   create: CreateCall = twilioCreateCall(cfg),
 ): (target: string, bookingId: string) => Promise<string> {
   return async (target, bookingId) => {
-    if (!CALLABLE.test(target)) throw new Error(`${target} is not a callable owner target`);
+    if (!CALLABLE.test(target)) throw new Error(`${maskPhone(target)} is not a callable owner target`);
     const call = await create({
       to: target,
       from: cfg.TWILIO_NUMBER,
@@ -45,7 +46,7 @@ export function renterCallbackPlacer(
   create: CreateCall = twilioCreateCall(cfg),
 ): (target: string, bookingId: string) => Promise<string> {
   return async (target, bookingId) => {
-    if (!CALLABLE.test(target)) throw new Error(`${target} is not a callable renter`);
+    if (!CALLABLE.test(target)) throw new Error(`${maskPhone(target)} is not a callable renter`);
     const call = await create({
       to: target,
       from: cfg.TWILIO_NUMBER,

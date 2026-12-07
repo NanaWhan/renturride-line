@@ -60,6 +60,12 @@ const holdArgs = z.object({
   customerPhone: z.string().optional(),
 });
 
+const statusArgs = z.object({ phone: z.string().optional(), reference: z.string().optional() });
+
+const referenceKey = (ref: string) => ref.replace(/[^a-z0-9]/gi, '').toUpperCase();
+
+const INVALID_STATUS_PHONE = 'Error: that phone number is not valid. Ask the caller to say it again.';
+
 function describeOption(option: CarOption, index: number): string {
   const place = option.location ? `, in ${option.location}` : '';
   return `Option ${index + 1}: ${option.name}, ${option.transmission}, ${option.dailyRate} cedis a day, ${option.totalAmount} cedis in total${place}.`;
@@ -137,7 +143,7 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
           customerName: parsed.data.customerName,
           customerPhone: phone,
           pickupArea: parsed.data.pickupArea,
-          idempotencyKey: `${session.callSid}:${car.vehicleId}`,
+          idempotencyKey: `${session.callSid}:${car.vehicleId}:${search.start}:${search.end}`,
         });
         if (!result.ok) {
           if (result.code === 'unavailable') return 'That car was just taken by someone else. Offer the caller another option.';
@@ -175,16 +181,45 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
     get_booking_status: {
       spec: {
         name: 'get_booking_status',
-        description: "Look up the caller's latest bookings by their phone number.",
-        parameters: { type: 'object', properties: {} },
+        description:
+          'Look up the latest bookings for a phone number. Leave phone out to use the number the caller is calling from; pass it when the caller booked with another number or the call has no number.',
+        parameters: {
+          type: 'object',
+          properties: {
+            phone: { type: 'string', description: 'The mobile number used for the booking' },
+            reference: {
+              type: 'string',
+              description: 'The booking reference, such as RR-1001. Needed when phone is not the number the caller is calling from',
+            },
+          },
+        },
       },
-      run: async (_args, session) => {
-        const phone = toE164(session.facts.callerPhone ?? '');
-        if (!phone) return "Error: I need the caller's mobile number to look up bookings.";
+      run: async (args, session) => {
+        const parsed = statusArgs.safeParse(args);
+        if (!parsed.success) return INVALID_STATUS_PHONE;
+        const own = toE164(session.facts.callerPhone ?? '');
+        let phone: string | null;
+        let reference: string | undefined;
+        if (parsed.data.phone !== undefined) {
+          phone = toE164(parsed.data.phone);
+          if (!phone) return INVALID_STATUS_PHONE;
+          if (phone !== own) {
+            reference = referenceKey(parsed.data.reference ?? '');
+            if (!reference) return 'Error: for another phone number I also need the booking reference. Ask the caller for it.';
+          }
+        } else {
+          phone = own;
+          if (!phone) return 'Error: I need the phone number used for the booking. Ask the caller for it.';
+        }
         const result = await backend.bookingsByPhone(phone);
         if (!result.ok) return `Error: ${result.message ?? `the lookup failed (${result.code}).`}`;
-        if (result.value.length === 0) return 'No bookings found for this phone number.';
-        return result.value
+        const bookings = reference === undefined ? result.value : result.value.filter((b) => referenceKey(b.displayId) === reference);
+        if (bookings.length === 0) {
+          return reference === undefined
+            ? 'No bookings found for this phone number.'
+            : 'No booking with that reference for this phone number.';
+        }
+        return bookings
           .slice(0, 3)
           .map(
             (b) =>

@@ -36,18 +36,72 @@
     status: $('renter-status'),
     callButton: $('renter-call'),
     hangupButton: $('renter-hangup'),
+    incoming: $('renter-incoming'),
+    answerButton: $('renter-answer'),
     device: null,
     call: null,
+    registered: false,
+    epoch: 0,
   };
 
   function renterIdle(text, isError) {
     renter.call = null;
     renter.callButton.disabled = false;
     renter.hangupButton.disabled = true;
+    renter.incoming.hidden = true;
     setStatus(renter.status, text, isError);
   }
 
+  function renterUnregister() {
+    renter.epoch += 1;
+    renter.incoming.hidden = true;
+    if (renter.device && renter.registered) {
+      renter.device.unregister().catch(function () {
+        return null;
+      });
+    }
+    renter.registered = false;
+  }
+
+  function renterListen() {
+    var epoch = renter.epoch;
+    var device = renter.device;
+    if (!device || renter.registered) return;
+    renter.registered = true;
+    device
+      .register()
+      .then(function () {
+        if (epoch === renter.epoch && !renter.call) setStatus(renter.status, 'Call ended. Waiting for a call back.', false);
+      })
+      .catch(function (error) {
+        renter.registered = false;
+        if (epoch === renter.epoch && !renter.call)
+          renterIdle('Could not listen for a call back: ' + (error.message || String(error)), true);
+      });
+  }
+
+  function renterWire(call) {
+    renter.call = call;
+    call.on('accept', function () {
+      renter.hangupButton.disabled = false;
+      renter.incoming.hidden = true;
+      setStatus(renter.status, 'Connected. Say hello to the assistant.', false);
+    });
+    call.on('disconnect', function () {
+      renterIdle('Call ended', false);
+      renterListen();
+    });
+    call.on('cancel', function () {
+      renterIdle('Call ended', false);
+      renterListen();
+    });
+    call.on('error', function (error) {
+      renterIdle('Call error: ' + error.message, true);
+    });
+  }
+
   function renterStart() {
+    renterUnregister();
     renter.callButton.disabled = true;
     setStatus(renter.status, 'Getting ready', false);
     fetchToken('renter')
@@ -57,24 +111,27 @@
         renter.device.on('error', function (error) {
           renterIdle('Phone error: ' + error.message, true);
         });
+        renter.device.on('tokenWillExpire', function () {
+          fetchToken('renter')
+            .then(function (fresh) {
+              renter.device.updateToken(fresh);
+            })
+            .catch(function (error) {
+              setStatus(renter.status, 'Could not refresh the renter phone: ' + (error.message || String(error)), true);
+            });
+        });
+        renter.device.on('incoming', function (call) {
+          renterWire(call);
+          renter.callButton.disabled = true;
+          renter.incoming.hidden = false;
+          setStatus(renter.status, 'The assistant is calling you back', false);
+        });
         setStatus(renter.status, 'Calling', false);
         return renter.device.connect();
       })
       .then(function (call) {
-        renter.call = call;
+        renterWire(call);
         renter.hangupButton.disabled = false;
-        call.on('accept', function () {
-          setStatus(renter.status, 'Connected. Say hello to the assistant.', false);
-        });
-        call.on('disconnect', function () {
-          renterIdle('Call ended', false);
-        });
-        call.on('cancel', function () {
-          renterIdle('Call ended', false);
-        });
-        call.on('error', function (error) {
-          renterIdle('Call error: ' + error.message, true);
-        });
       })
       .catch(function (error) {
         renterIdle(error.message || String(error), true);
@@ -82,6 +139,12 @@
   }
 
   renter.callButton.addEventListener('click', renterStart);
+  renter.answerButton.addEventListener('click', function () {
+    if (renter.call) renter.call.accept();
+  });
+  window.addEventListener('pagehide', function () {
+    renterUnregister();
+  });
   renter.hangupButton.addEventListener('click', function () {
     if (renter.call) renter.call.disconnect();
   });

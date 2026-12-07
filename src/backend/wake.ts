@@ -42,10 +42,10 @@ export class BackendWaker {
     this.last = started;
     const failed = (err: unknown) => this.log({ event: 'backend_wake_failed', reason, error: err instanceof Error ? err.name : 'unknown' });
     try {
-      this.fetchImpl(this.url, { signal: AbortSignal.timeout(this.timeoutMs) }).then(
-        (res) => this.log({ event: 'backend_wake', reason, status: res.status, ms: this.now() - started }),
-        failed,
-      );
+      this.fetchImpl(this.url, { signal: AbortSignal.timeout(this.timeoutMs) }).then((res) => {
+        void res.body?.cancel().catch(() => undefined);
+        this.log({ event: 'backend_wake', reason, status: res.status, ms: this.now() - started });
+      }, failed);
     } catch (err) {
       failed(err);
     }

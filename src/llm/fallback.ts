@@ -8,7 +8,7 @@ import {
   type ToolSpec,
 } from './types.js';
 
-export type FallbackReason = 'rate_limited' | 'server_error' | 'timeout' | 'network';
+export type FallbackReason = 'rate_limited' | 'server_error' | 'timeout' | 'network' | 'bad_tool_call' | 'bad_output';
 
 export interface FallbackOptions {
   firstEventTimeoutMs?: number;
@@ -30,13 +30,36 @@ export class BackupTimeoutError extends Error {
   }
 }
 
+const NETWORK_ERROR_NAMES = new Set(['APIConnectionError', 'APIConnectionTimeoutError']);
+const NETWORK_ERROR_CODES = /^(ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|UND_ERR_\w+)$/;
+
+function errorCodeOf(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null) return undefined;
+  if ('code' in error && typeof error.code === 'string') return error.code;
+  if ('error' in error && typeof error.error === 'object' && error.error !== null) {
+    const body = error.error;
+    if ('code' in body && typeof body.code === 'string') return body.code;
+  }
+  return undefined;
+}
+
+function isNetworkError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (NETWORK_ERROR_NAMES.has(error.name)) return true;
+  const code = errorCodeOf(error);
+  if (code !== undefined && NETWORK_ERROR_CODES.test(code)) return true;
+  if (error instanceof TypeError && /fetch failed|terminated|network/i.test(error.message)) return true;
+  return error.cause !== undefined && error.cause !== error && isNetworkError(error.cause);
+}
+
 export function fallbackReason(error: unknown): FallbackReason | null {
   if (error instanceof FirstEventTimeoutError) return 'timeout';
   const status = httpStatusOf(error);
   if (status === 429) return 'rate_limited';
+  if (status === 400 && errorCodeOf(error) === 'tool_use_failed') return 'bad_tool_call';
   if (status !== undefined) return status >= 500 ? 'server_error' : null;
   if (error instanceof Error && error.name === 'AbortError') return null;
-  return 'network';
+  return isNetworkError(error) ? 'network' : 'bad_output';
 }
 
 export class FallbackProvider implements LlmProvider {

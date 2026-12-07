@@ -6,15 +6,20 @@ interface Calls {
   ownerAnswer: { bookingId: string; body: OwnerAnswerBody }[];
   paymentLink: string[];
   placed: { target: string; bookingId: string }[];
+  renterCalls: { target: string; bookingId: string; kind: string | undefined }[];
 }
 
 function setup(
   options: {
     ownerAnswer?: (body: OwnerAnswerBody) => Promise<Result<{ holdStatus: 'owner_confirmed' | 'released' | 'waiting' }>>;
     placeCall?: () => Promise<string>;
+    paymentLinkDelayMs?: number;
+    renterDialler?: boolean;
+    renterCallError?: string;
+    paymentLinkRefused?: boolean;
   } = {},
 ) {
-  const calls: Calls = { ownerAnswer: [], paymentLink: [], placed: [] };
+  const calls: Calls = { ownerAnswer: [], paymentLink: [], placed: [], renterCalls: [] };
   const events: Record<string, unknown>[] = [];
   const backend: CoordinatorBackend = {
     ownerAnswer: async (bookingId, body) => {
@@ -25,6 +30,8 @@ function setup(
     },
     paymentLink: async (bookingId) => {
       calls.paymentLink.push(bookingId);
+      if (options.paymentLinkDelayMs) await new Promise((wake) => setTimeout(wake, options.paymentLinkDelayMs));
+      if (options.paymentLinkRefused) return { ok: false, code: 'hold_expired' };
       return { ok: true, value: { paymentLink: 'https://pay.test/x', expiresAt: '2026-12-11T10:30:00Z' } };
     },
   };
@@ -34,6 +41,15 @@ function setup(
       calls.placed.push({ target, bookingId });
       return options.placeCall ? options.placeCall() : `CA-owner-${calls.placed.length}`;
     },
+    ...(options.renterDialler
+      ? {
+          placeRenterCall: async (target: string, bookingId: string) => {
+            calls.renterCalls.push({ target, bookingId, kind: coordinator.callbackFor(bookingId)?.kind });
+            if (options.renterCallError) throw new Error(options.renterCallError);
+            return `CA-renter-${calls.renterCalls.length}`;
+          },
+        }
+      : {}),
     log: (e) => events.push(e),
   });
   return { coordinator, calls, events };
@@ -362,5 +378,123 @@ describe('Coordinator', () => {
     expect(await coordinator.onLinkAnswer('b1', 'no')).toBe('failed');
     expect(await coordinator.resolve('b1', { outcome: 'yes' })).toEqual({ status: 'duplicate' });
     expect(calls.ownerAnswer.map((c) => c.body.outcome)).toEqual(['no_answer']);
+  });
+
+  describe('a booked call back', () => {
+    const CALLER = '+233244123456';
+
+    async function booked(options: Parameters<typeof setup>[0] = {}) {
+      const made = setup({ renterDialler: true, ...options });
+      void made.coordinator.requestOwnerAnswer(request(), 30000);
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(made.coordinator.scheduleCallback('b1', CALLER)).toBe('scheduled');
+      return made;
+    }
+
+    it('twoConcurrentLinkAnswersGiveOnePaymentLinkAndOneRenterCall', async () => {
+      const { coordinator, calls } = await booked({ paymentLinkDelayMs: 50 });
+      const first = coordinator.onLinkAnswer('b1', 'yes');
+      const second = coordinator.onLinkAnswer('b1', 'yes');
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await first).toBe('called_back');
+      expect(await second).toBe('no_callback');
+      expect(calls.paymentLink).toEqual(['b1']);
+      expect(calls.renterCalls).toEqual([{ target: CALLER, bookingId: 'b1', kind: 'yes' }]);
+    });
+
+    it('aConcurrentOppositeLinkAnswerIsIgnored', async () => {
+      const { coordinator, calls } = await booked({ paymentLinkDelayMs: 50 });
+      const yes = coordinator.onLinkAnswer('b1', 'yes');
+      const no = coordinator.onLinkAnswer('b1', 'no');
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await yes).toBe('called_back');
+      expect(await no).toBe('no_callback');
+      expect(calls.renterCalls).toHaveLength(1);
+      expect(calls.renterCalls[0]?.kind).toBe('yes');
+    });
+
+    it('lateYesOnThePhoneCallsTheRenterBackWithOneLink', async () => {
+      const { coordinator, calls, events } = await booked();
+      expect(await coordinator.resolve('b1', { outcome: 'yes' })).toEqual({ status: 'recorded' });
+      expect(calls.paymentLink).toEqual(['b1']);
+      expect(calls.renterCalls).toEqual([{ target: CALLER, bookingId: 'b1', kind: 'yes' }]);
+      expect(events.some((e) => e.event === 'payment_link_sent_after_late_yes')).toBe(false);
+    });
+
+    it('lateNoOnThePhoneCallsTheRenterBackWithoutALink', async () => {
+      const { coordinator, calls } = await booked();
+      expect(await coordinator.resolve('b1', { outcome: 'no' })).toEqual({ status: 'recorded' });
+      expect(calls.paymentLink).toEqual([]);
+      expect(calls.renterCalls).toEqual([{ target: CALLER, bookingId: 'b1', kind: 'no' }]);
+    });
+
+    it('lateYesOnThePhoneWithARefusedLinkCallsBackAsExpired', async () => {
+      const { coordinator, calls, events } = setup({ renterDialler: true, paymentLinkRefused: true });
+      void coordinator.requestOwnerAnswer(request(), 30000);
+      await vi.advanceTimersByTimeAsync(30000);
+      coordinator.scheduleCallback('b1', CALLER);
+      await coordinator.resolve('b1', { outcome: 'yes' });
+      expect(calls.renterCalls).toEqual([{ target: CALLER, bookingId: 'b1', kind: 'expired' }]);
+      expect(events).toContainEqual({ event: 'payment_link_refused', bookingId: 'b1', code: 'hold_expired' });
+    });
+
+    it('aLinkAnswerAfterThePhoneAnswerDoesNotCallBackAgain', async () => {
+      const { coordinator, calls } = await booked();
+      await coordinator.resolve('b1', { outcome: 'yes' });
+      expect(await coordinator.onLinkAnswer('b1', 'yes')).toBe('no_callback');
+      expect(calls.paymentLink).toEqual(['b1']);
+      expect(calls.renterCalls).toHaveLength(1);
+    });
+
+    it('aPhoneAnswerAfterTheLinkAnswerIsADuplicate', async () => {
+      const { coordinator, calls } = await booked();
+      await coordinator.onLinkAnswer('b1', 'yes');
+      expect(await coordinator.resolve('b1', { outcome: 'yes' })).toEqual({ status: 'duplicate' });
+      expect(calls.paymentLink).toEqual(['b1']);
+      expect(calls.renterCalls).toHaveLength(1);
+    });
+
+    it('lateYesWithNoCallBackBookedStillTextsTheLinkDirectly', async () => {
+      const { coordinator, calls } = setup({ renterDialler: true });
+      void coordinator.requestOwnerAnswer(request(), 30000);
+      await vi.advanceTimersByTimeAsync(30000);
+      await coordinator.resolve('b1', { outcome: 'yes' });
+      expect(calls.paymentLink).toEqual(['b1']);
+      expect(calls.renterCalls).toEqual([]);
+    });
+
+    it('anAnswerWhileTheRenterIsStillWaitingBooksNoCallBack', async () => {
+      const { coordinator, calls } = setup({ renterDialler: true });
+      const answer = coordinator.requestOwnerAnswer(request(), 60000);
+      await vi.advanceTimersByTimeAsync(0);
+      await coordinator.resolve('b1', { outcome: 'yes' });
+      await expect(answer).resolves.toEqual({ outcome: 'yes' });
+      expect(calls.paymentLink).toEqual([]);
+      expect(calls.renterCalls).toEqual([]);
+    });
+  });
+
+  describe('phone numbers in logs', () => {
+    it('masksNumbersInAFailedOwnerDial', async () => {
+      const { coordinator, events } = setup({
+        placeCall: async () => {
+          throw new Error('Twilio: the number +233244123456 is not a valid phone number');
+        },
+      });
+      void coordinator.requestOwnerAnswer(request(), 30000);
+      await vi.advanceTimersByTimeAsync(0);
+      const failed = events.find((e) => e.event === 'owner_call_failed');
+      expect(failed?.message).toBe('Twilio: the number +*********456 is not a valid phone number');
+    });
+
+    it('masksNumbersInAFailedRenterCallBack', async () => {
+      const { coordinator, events } = setup({ renterDialler: true, renterCallError: 'Unable to create record: +233244123456' });
+      void coordinator.requestOwnerAnswer(request(), 30000);
+      await vi.advanceTimersByTimeAsync(30000);
+      coordinator.scheduleCallback('b1', '+233244123456');
+      expect(await coordinator.onLinkAnswer('b1', 'no')).toBe('failed');
+      const failed = events.find((e) => e.event === 'renter_callback_failed');
+      expect(failed?.message).toBe('Unable to create record: +*********456');
+    });
   });
 });

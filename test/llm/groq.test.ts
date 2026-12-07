@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { GroqProvider, type ChatCompletionsClient } from '../../src/llm/groq.js';
+import { GROQ_BASE_URL, GroqProvider, type ChatCompletionsClient } from '../../src/llm/groq.js';
 import type { ChatMessage, ToolSpec } from '../../src/llm/types.js';
 import { collect, collectUntilError } from './fakes.js';
 
@@ -84,6 +84,13 @@ describe('GroqProvider', () => {
     ]);
     const { error } = await collectUntilError(new GroqProvider(client, 'm').stream([], [searchTool], new AbortController().signal));
     expect(String(error)).toContain('invalid arguments for tool search_cars');
+  });
+
+  it('buildsTheSdkClientWithoutRetriesSoFallbackSeesRateLimitsAtOnce', () => {
+    const provider = GroqProvider.fromConfig({ GROQ_API_KEY: 'test-key', GROQ_MODEL: 'm' });
+    const client = (provider as unknown as { client: { maxRetries: number; baseURL: string } }).client;
+    expect(client.maxRetries).toBe(0);
+    expect(client.baseURL).toBe(GROQ_BASE_URL);
   });
 
   it('reportsZeroUsageWhenProviderSendsNone', async () => {

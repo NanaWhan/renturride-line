@@ -29,7 +29,7 @@ export function voiceToken(cfg: Config, role: DemoRole, pair: string): { token: 
   token.addGrant(
     role === 'owner'
       ? new AccessToken.VoiceGrant({ incomingAllow: true })
-      : new AccessToken.VoiceGrant({ outgoingApplicationSid: cfg.TWILIO_TWIML_APP_SID, incomingAllow: false }),
+      : new AccessToken.VoiceGrant({ outgoingApplicationSid: cfg.TWILIO_TWIML_APP_SID, incomingAllow: true }),
   );
   return { token: token.toJwt(), identity };
 }

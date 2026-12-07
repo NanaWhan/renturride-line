@@ -61,6 +61,16 @@ describe('renterCallbackPlacer', () => {
     ]);
   });
 
+  it('refusalMessagesDoNotContainTheFullNumber', async () => {
+    const { create } = fakeCreate();
+    const owner = ownerCallPlacer(testConfig(), create)('0244123456', 'b1');
+    await expect(owner).rejects.toThrow('*******456 is not a callable owner target');
+    const renter = renterCallbackPlacer(testConfig(), create)('0244123456', 'b1');
+    await expect(renter).rejects.toThrow('*******456 is not a callable renter');
+    const message = await ownerCallPlacer(testConfig(), create)('233244123456', 'b1').catch((e: unknown) => (e as Error).message);
+    expect(message).toBe('*********456 is not a callable owner target');
+  });
+
   it('refusesAnythingButAPhoneOrBrowserClient', async () => {
     const { made, create } = fakeCreate();
     await expect(renterCallbackPlacer(testConfig(), create)('simulated', 'b1')).rejects.toThrow(/not a callable renter/);

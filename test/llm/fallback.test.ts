@@ -78,6 +78,66 @@ describe('FallbackProvider', () => {
     expect(secondary.calls).toBe(0);
   });
 
+  describe('recoverable model errors', () => {
+    const openAiToolError = (shape: 'body' | 'code') =>
+      Object.assign(new Error('400 Failed to call a function'), {
+        status: 400,
+        ...(shape === 'body'
+          ? { error: { message: 'Failed to call a function', type: 'invalid_request_error', code: 'tool_use_failed' } }
+          : { code: 'tool_use_failed' }),
+      });
+
+    it.each(['body', 'code'] as const)('fallsBackOnA400ToolUseFailed (code on the %s)', async (shape) => {
+      const { provider, secondary, logs } = setup([{ type: 'throw', error: openAiToolError(shape) }]);
+      const events = await collect(run(provider));
+      expect(events[0]).toEqual({ type: 'switched', to: 'gemini' });
+      expect(secondary.calls).toBe(1);
+      expect(logs).toEqual([{ event: 'llm_fallback', from: 'groq', to: 'gemini', reason: 'bad_tool_call' }]);
+    });
+
+    it('doesNotFallBackOnAnotherCodedBadRequest', async () => {
+      const error = Object.assign(new Error('400 bad'), { status: 400, error: { code: 'invalid_api_key' } });
+      const { provider, secondary } = setup([{ type: 'throw', error }]);
+      const { error: thrown } = await collectUntilError(run(provider));
+      expect(thrown).toBe(error);
+      expect(secondary.calls).toBe(0);
+    });
+
+    it('doesNotFallBackOnAToolUseFailedCodeWithAnotherStatus', async () => {
+      const error = Object.assign(new Error('401'), { status: 401, error: { code: 'tool_use_failed' } });
+      const { provider, secondary } = setup([{ type: 'throw', error }]);
+      await collectUntilError(run(provider));
+      expect(secondary.calls).toBe(0);
+    });
+
+    it('fallsBackOnAToolArgumentParseErrorWithReasonBadOutput', async () => {
+      const { provider, logs } = setup([
+        { type: 'throw', error: new Error('Groq returned invalid arguments for tool search_cars: not JSON') },
+      ]);
+      const events = await collect(run(provider));
+      expect(events[1]).toEqual({ type: 'text', delta: 'from gemini' });
+      expect(logs).toEqual([{ event: 'llm_fallback', from: 'groq', to: 'gemini', reason: 'bad_output' }]);
+    });
+
+    it('keepsReasonNetworkForConnectionErrors', async () => {
+      const connection = Object.assign(new Error('Connection error.'), { name: 'APIConnectionError' });
+      const timeout = Object.assign(new Error('Request timed out.'), { name: 'APIConnectionTimeoutError' });
+      const reset = Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+      const wrapped = new Error('request failed', { cause: new TypeError('fetch failed') });
+      for (const error of [connection, timeout, reset, wrapped]) {
+        const { provider, logs } = setup([{ type: 'throw', error }]);
+        await collect(run(provider));
+        expect(logs).toEqual([{ event: 'llm_fallback', from: 'groq', to: 'gemini', reason: 'network' }]);
+      }
+    });
+
+    it('stillDoesNotFallBackOnAnAbort', async () => {
+      const { provider, secondary } = setup([{ type: 'throw', error: Object.assign(new Error('aborted'), { name: 'AbortError' }) }]);
+      await collectUntilError(run(provider));
+      expect(secondary.calls).toBe(0);
+    });
+  });
+
   it('throwsQuotaExhaustedWhenBothLimited', async () => {
     const { provider } = setup([{ type: 'throw', error: httpError(429) }], [{ type: 'throw', error: httpError(429) }]);
     const { error } = await collectUntilError(run(provider));

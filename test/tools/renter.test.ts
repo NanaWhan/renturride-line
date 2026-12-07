@@ -129,12 +129,24 @@ describe('renter tools', () => {
           customerName: 'Ama Mensah',
           customerPhone: '+233244123456',
           pickupArea: 'Osu',
-          idempotencyKey: 'CA1:v-fit',
+          idempotencyKey: `CA1:v-fit:${searchArgs.start}:${searchArgs.end}`,
         },
       ],
     });
     expect(text).toContain('Held the Honda Fit 2018 for 30 minutes');
     expect(s.facts.heldCar).toBe('Honda Fit 2018');
+  });
+
+  it('holdForTheSameCarWithNewDatesGetsADifferentKey', async () => {
+    const { backend, calls } = fakeBackend();
+    const { tools, s } = await searched(backend);
+    await tools.create_hold!.run({ option: 1, customerName: 'Ama', pickupArea: 'Osu' }, s);
+    await tools.search_cars!.run({ ...searchArgs, start: '2026-12-18T10:00:00Z', end: '2026-12-20T18:00:00Z' }, s);
+    await tools.create_hold!.run({ option: 1, customerName: 'Ama', pickupArea: 'Osu' }, s);
+    const keys = calls.filter((c) => c.method === 'createHold').map((c) => (c.args[0] as { idempotencyKey: string }).idempotencyKey);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).not.toBe(keys[1]);
+    expect(keys[1]).toBe('CA1:v-corolla:2026-12-18T10:00:00Z:2026-12-20T18:00:00Z');
   });
 
   it('createHoldNeedsASearchFirst', async () => {
@@ -200,6 +212,62 @@ describe('renter tools', () => {
     const text = await renterTools(backend).get_booking_status!.run({}, session());
     expect(calls).toEqual([{ method: 'bookingsByPhone', args: ['+233244123456'] }]);
     expect(text).toBe('Booking RR-1001: Toyota Corolla 2019, Friday 11 December 10:00 to Sunday 13 December 18:00, pending, not paid.');
+  });
+
+  it('bookingStatusUsesThePhoneArgumentWhenGiven', async () => {
+    const { backend, calls } = fakeBackend();
+    const text = await renterTools(backend).get_booking_status!.run({ phone: '024 999 8877', reference: 'rr 1001' }, session());
+    expect(calls).toEqual([{ method: 'bookingsByPhone', args: ['+233249998877'] }]);
+    expect(text).toContain('Booking RR-1001');
+  });
+
+  it('bookingStatusForAnotherNumberNeedsTheBookingReference', async () => {
+    const { backend, calls } = fakeBackend();
+    const text = await renterTools(backend).get_booking_status!.run({ phone: '024 999 8877' }, session());
+    expect(text).toBe('Error: for another phone number I also need the booking reference. Ask the caller for it.');
+    expect(calls).toEqual([]);
+  });
+
+  it('bookingStatusForAnotherNumberWithAWrongReferenceRevealsNothing', async () => {
+    const { backend } = fakeBackend();
+    const text = await renterTools(backend).get_booking_status!.run({ phone: '024 999 8877', reference: 'RR-9999' }, session());
+    expect(text).toBe('No booking with that reference for this phone number.');
+  });
+
+  it('bookingStatusForTheCallersOwnNumberNeedsNoReference', async () => {
+    const { backend } = fakeBackend();
+    const text = await renterTools(backend).get_booking_status!.run({ phone: '+233244123456' }, session());
+    expect(text).toContain('Booking RR-1001');
+  });
+
+  it('bookingStatusWithAnInvalidPhoneArgumentDoesNotCallTheBackend', async () => {
+    const { backend, calls } = fakeBackend();
+    const run = renterTools(backend).get_booking_status!.run;
+    for (const phone of ['12ab', '', 'client:renter-demo', 42]) {
+      expect(await run({ phone }, session())).toBe('Error: that phone number is not valid. Ask the caller to say it again.');
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it('bookingStatusWithNoArgumentAndAClientCallerAsksForTheNumber', async () => {
+    const { backend, calls } = fakeBackend();
+    const run = renterTools(backend).get_booking_status!.run;
+    const expected = 'Error: I need the phone number used for the booking. Ask the caller for it.';
+    expect(await run({}, session('client:renter-demo'))).toBe(expected);
+    expect(await run({}, session(''))).toBe(expected);
+    expect(calls).toEqual([]);
+  });
+
+  it('bookingStatusPhoneArgumentWorksForAClientCaller', async () => {
+    const { backend, calls } = fakeBackend();
+    await renterTools(backend).get_booking_status!.run({ phone: '+233244123456', reference: 'RR-1001' }, session('client:renter-demo'));
+    expect(calls).toEqual([{ method: 'bookingsByPhone', args: ['+233244123456'] }]);
+  });
+
+  it('bookingStatusToolDeclaresAnOptionalPhoneArgument', () => {
+    const spec = renterTools(fakeBackend().backend).get_booking_status!.spec;
+    expect(spec.parameters).toMatchObject({ type: 'object', properties: { phone: { type: 'string' }, reference: { type: 'string' } } });
+    expect(spec.parameters).not.toHaveProperty('required');
   });
 
   it('bookingStatusWithNoBookings', async () => {

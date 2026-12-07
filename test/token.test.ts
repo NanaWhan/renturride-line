@@ -40,6 +40,12 @@ describe('voiceToken', () => {
     expect(payload.iss).toBe(demoEnv.TWILIO_API_KEY);
   });
 
+  it('renterTokenAllowsIncomingSoTheCallBackCanRing', () => {
+    const payload = decode(voiceToken(cfg, 'renter', '0123abcd').token);
+    expect(payload.grants.voice.incoming.allow).toBe(true);
+    expect(payload.grants.voice.outgoing.application_sid).toBe(demoEnv.TWILIO_TWIML_APP_SID);
+  });
+
   it('renterTokenHasOutgoingAppAndRandomIdentity', () => {
     const first = voiceToken(cfg, 'renter', '0123abcd');
     const second = voiceToken(cfg, 'renter', '89abcdef');
@@ -47,7 +53,6 @@ describe('voiceToken', () => {
     expect(first.identity).toBe('renter-0123abcd');
     expect(payload.grants.identity).toBe(first.identity);
     expect(payload.grants.voice.outgoing.application_sid).toBe(demoEnv.TWILIO_TWIML_APP_SID);
-    expect(payload.grants.voice.incoming?.allow).not.toBe(true);
     expect(second.identity).not.toBe(first.identity);
   });
 
@@ -246,6 +251,16 @@ describe('demo page', () => {
     expect(script.statusCode).toBe(200);
     expect(script.headers['content-type']).toBe('text/javascript; charset=utf-8');
     expect(script.body).toContain('Twilio.Device');
+  });
+
+  it('demoPageHasARenterAnswerButtonAndTheScriptListensForTheCallBack', async () => {
+    const app = await app$;
+    const page = await app.inject({ method: 'GET', url: '/demo' });
+    expect(page.body).toMatch(/id="renter-incoming"[^>]*hidden/);
+    expect(page.body).toContain('id="renter-answer"');
+    const script = await app.inject({ method: 'GET', url: '/demo.js' });
+    expect(script.body).toContain("renter.device.on('incoming'");
+    expect(script.body).toContain('renter.device.unregister()');
   });
 
   it('demoPageHasNoInlineHandlers', async () => {

@@ -31,6 +31,30 @@ describe('BackendWaker', () => {
     expect(logs).toEqual([{ event: 'backend_wake', reason: 'demo', status: 200, ms: 0 }]);
   });
 
+  it('cancels the response body so the connection is released', async () => {
+    let cancelled = 0;
+    const body = new ReadableStream({
+      cancel() {
+        cancelled++;
+      },
+    });
+    const fetch = fakeFetch(async () => new Response(body, { status: 200 }));
+    new BackendWaker('http://backend.test', { fetchImpl: fetch.impl, log: () => {}, now: () => 0 }).wake('demo');
+    await settle();
+
+    expect(cancelled).toBe(1);
+  });
+
+  it('logs the wake even when the body cannot be cancelled', async () => {
+    const logs: Logged[] = [];
+    const res = { status: 200, body: { cancel: () => Promise.reject(new Error('locked')) } } as unknown as Response;
+    const fetch = fakeFetch(async () => res);
+    new BackendWaker('http://backend.test', { fetchImpl: fetch.impl, log: (e) => logs.push(e), now: () => 0 }).wake('demo');
+    await settle();
+
+    expect(logs).toEqual([{ event: 'backend_wake', reason: 'demo', status: 200, ms: 0 }]);
+  });
+
   it('keeps a path in the base url', async () => {
     const fetch = fakeFetch(async () => new Response('{}'));
     new BackendWaker('http://backend.test/api-root/', { fetchImpl: fetch.impl, log: () => {} }).wake('demo');
