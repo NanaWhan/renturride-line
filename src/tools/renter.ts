@@ -6,10 +6,10 @@ import type { Coordinator, OwnerResult } from '../coordinator.js';
 import { toE164 } from '../phone.js';
 import { spokenDateTime } from '../speech.js';
 
-export type RenterBackend = Pick<BackendClient, 'searchCars' | 'createHold' | 'paymentLink' | 'bookingsByPhone'>;
+export type RenterBackend = Pick<BackendClient, 'searchCars' | 'createHold' | 'paymentLink' | 'ownerLink' | 'bookingsByPhone'>;
 
 export type RenterOwnerLink = {
-  coordinator: Pick<Coordinator, 'requestOwnerAnswer'>;
+  coordinator: Pick<Coordinator, 'requestOwnerAnswer' | 'scheduleCallback'>;
   targetFor(session: CallSession): string;
 };
 
@@ -21,6 +21,7 @@ type RenterState = {
   lastSearch?: { start: string; end: string; options: CarOption[] };
   hold?: { bookingId: string; car: string; start: string; end: string; area: string };
   ownerYes: Set<string>;
+  ownerLinkSent: Set<string>;
 };
 
 const states = new WeakMap<CallSession, RenterState>();
@@ -28,7 +29,7 @@ const states = new WeakMap<CallSession, RenterState>();
 function stateOf(session: CallSession): RenterState {
   let state = states.get(session);
   if (!state) {
-    state = { ownerYes: new Set() };
+    state = { ownerYes: new Set(), ownerLinkSent: new Set() };
     states.set(session, state);
   }
   return state;
@@ -184,7 +185,10 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
       },
     },
   };
-  if (owner) tools.confirm_with_owner = confirmWithOwner(owner);
+  if (owner) {
+    tools.confirm_with_owner = confirmWithOwner(owner, backend);
+    tools.schedule_callback = scheduleCallback(owner);
+  }
   return tools;
 }
 
@@ -197,7 +201,7 @@ function describeOwnerResult(car: string, result: OwnerResult): string {
   return 'The owner did not answer in time. Offer the caller another option from the search.';
 }
 
-function confirmWithOwner(owner: RenterOwnerLink): ToolRegistry[string] {
+function confirmWithOwner(owner: RenterOwnerLink, backend: RenterBackend): ToolRegistry[string] {
   return {
     spec: {
       name: 'confirm_with_owner',
@@ -227,6 +231,10 @@ function confirmWithOwner(owner: RenterOwnerLink): ToolRegistry[string] {
           area: hold.area,
         });
         if (result.outcome === 'yes') state.ownerYes.add(hold.bookingId);
+        if (result.outcome === 'no_answer' && (await textOwnerLink(backend, hold.bookingId))) {
+          state.ownerLinkSent.add(hold.bookingId);
+          return OWNER_LINK_SENT;
+        }
         return describeOwnerResult(hold.car, result);
       } finally {
         clearInterval(progress);
@@ -234,3 +242,42 @@ function confirmWithOwner(owner: RenterOwnerLink): ToolRegistry[string] {
     },
   };
 }
+
+const OWNER_LINK_SENT =
+  'The owner did not answer, so I texted them a link to confirm. Offer the caller two choices: pick another car now, or hang up and get a call back as soon as the owner answers (call schedule_callback).';
+const CALLBACK_NEEDS_LINK = 'Error: a call back is only possible after the owner was texted a link.';
+
+async function textOwnerLink(backend: RenterBackend, bookingId: string): Promise<boolean> {
+  try {
+    return (await backend.ownerLink(bookingId)).ok;
+  } catch {
+    return false;
+  }
+}
+
+function callbackTarget(session: CallSession): string | null {
+  const raw = session.facts.callerPhone ?? '';
+  if (/^client:[A-Za-z0-9_-]+$/.test(raw)) return raw;
+  return toE164(raw);
+}
+
+function scheduleCallback(owner: RenterOwnerLink): ToolRegistry[string] {
+  return {
+    spec: {
+      name: 'schedule_callback',
+      description: 'After the owner was texted a link, book a call back to this caller for when the owner answers, then end the call.',
+      parameters: { type: 'object', properties: {} },
+    },
+    run: async (_args, session) => {
+      const state = stateOf(session);
+      const hold = state.hold;
+      if (!hold || !state.ownerLinkSent.has(hold.bookingId)) return CALLBACK_NEEDS_LINK;
+      const target = callbackTarget(session);
+      if (!target) return "Error: I can't call this caller back; their number is unknown.";
+      if (!owner.coordinator.scheduleCallback(hold.bookingId, target)) return 'Error: that request is no longer open. Offer another car.';
+      session.endRequested = true;
+      return "Call back booked. Say: I'll call you back as soon as the owner answers. Goodbye.";
+    },
+  };
+}
+

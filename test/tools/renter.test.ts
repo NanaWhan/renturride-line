@@ -16,6 +16,7 @@ function fakeBackend(overrides: Partial<RenterBackend> = {}) {
     searchCars: async (...args) => { calls.push({ method: 'searchCars', args }); return { ok: true, value: [corolla, fit] }; },
     createHold: async (...args) => { calls.push({ method: 'createHold', args }); return { ok: true, value: { bookingId: 'b1', holdExpiresAt: '2026-12-07T10:30:00Z', totalAmount: 900 } }; },
     paymentLink: async (...args) => { calls.push({ method: 'paymentLink', args }); return { ok: true, value: { paymentLink: 'https://pay.test/x', expiresAt: '2026-12-07T11:00:00Z' } }; },
+    ownerLink: async (...args) => { calls.push({ method: 'ownerLink', args }); return { ok: true, value: { linkExpiresAt: '2026-12-07T10:30:00Z' } }; },
     bookingsByPhone: async (...args) => {
       calls.push({ method: 'bookingsByPhone', args });
       return { ok: true, value: [{ bookingId: 'b1', displayId: 'RR-1001', carName: 'Toyota Corolla 2019', start: '2026-12-11T10:00:00Z', end: '2026-12-13T18:00:00Z', status: 'pending', paid: false }] };
@@ -152,10 +153,16 @@ describe('renter tools', () => {
 
 function fakeOwner(result: OwnerResult | (() => Promise<OwnerResult>)) {
   const requests: { req: OwnerRequest; timeoutMs: number | undefined }[] = [];
+  const callbacks: { bookingId: string; target: string }[] = [];
   return {
     requests,
+    callbacks,
     owner: {
       coordinator: {
+        scheduleCallback: (bookingId: string, target: string) => {
+          callbacks.push({ bookingId, target });
+          return true;
+        },
         requestOwnerAnswer: (req: OwnerRequest, timeoutMs?: number) => {
           requests.push({ req, timeoutMs });
           return typeof result === 'function' ? result() : Promise.resolve(result);
@@ -186,6 +193,7 @@ describe('confirm_with_owner', () => {
   it('offeredOnlyWithACoordinator', () => {
     expect(Object.keys(renterTools(fakeBackend().backend, fakeOwner({ outcome: 'yes' }).owner))).toContain('confirm_with_owner');
     expect(Object.keys(renterTools(fakeBackend().backend))).not.toContain('confirm_with_owner');
+    expect(Object.keys(renterTools(fakeBackend().backend, fakeOwner({ outcome: 'yes' }).owner))).toContain('schedule_callback');
   });
 
   it('asksTheCoordinatorAboutTheHeldCar', async () => {
@@ -215,11 +223,61 @@ describe('confirm_with_owner', () => {
     expect(await tools.send_payment_link!.run({}, s)).toBe('Not sent: the owner has not confirmed the car yet.');
   });
 
-  it('noAnswerExplains', async () => {
-    const { tools, s } = await held(fakeOwner({ outcome: 'no_answer' }).owner);
+  it('noAnswerTextsTheOwnerALinkAndOffersACallback', async () => {
+    const b = fakeBackend();
+    const { tools, s } = await held(fakeOwner({ outcome: 'no_answer' }).owner, b.backend);
+    expect(await tools.confirm_with_owner!.run({}, s, ctx().ctx)).toBe(
+      "The owner did not answer, so I texted them a link to confirm. Offer the caller two choices: pick another car now, or hang up and get a call back as soon as the owner answers (call schedule_callback).",
+    );
+    expect(b.calls.at(-1)).toEqual({ method: 'ownerLink', args: ['b1'] });
+  });
+
+  it('noAnswerWithoutOwnerLinkOffersAnotherCar', async () => {
+    const b = fakeBackend({ ownerLink: async () => ({ ok: false, code: 'hold_expired' }) });
+    const { tools, s } = await held(fakeOwner({ outcome: 'no_answer' }).owner, b.backend);
     expect(await tools.confirm_with_owner!.run({}, s, ctx().ctx)).toBe(
       'The owner did not answer in time. Offer the caller another option from the search.',
     );
+    expect(await tools.schedule_callback!.run({}, s)).toBe('Error: a call back is only possible after the owner was texted a link.');
+  });
+
+  it('noAnswerWhenOwnerLinkThrowsOffersAnotherCar', async () => {
+    const b = fakeBackend({ ownerLink: async () => { throw new Error('Backend returned 502'); } });
+    const { tools, s } = await held(fakeOwner({ outcome: 'no_answer' }).owner, b.backend);
+    expect(await tools.confirm_with_owner!.run({}, s, ctx().ctx)).toBe(
+      'The owner did not answer in time. Offer the caller another option from the search.',
+    );
+  });
+
+  it('scheduleCallbackStoresTheCallerAndEndsTheCall', async () => {
+    const f = fakeOwner({ outcome: 'no_answer' });
+    const { tools, s } = await held(f.owner);
+    await tools.confirm_with_owner!.run({}, s, ctx().ctx);
+    const text = await tools.schedule_callback!.run({}, s);
+    expect(f.callbacks).toEqual([{ bookingId: 'b1', target: '+233244123456' }]);
+    expect(text).toBe("Call back booked. Say: I'll call you back as soon as the owner answers. Goodbye.");
+    expect(s.endRequested).toBe(true);
+  });
+
+  it('scheduleCallbackWorksForTheBrowserCaller', async () => {
+    const f = fakeOwner({ outcome: 'no_answer' });
+    const tools = renterTools(fakeBackend().backend, f.owner);
+    const s = session('client:renter-demo');
+    await tools.search_cars!.run(searchArgs, s);
+    await tools.create_hold!.run({ option: 1, customerName: 'Ama', pickupArea: 'Osu', customerPhone: '0244123456' }, s);
+    await tools.confirm_with_owner!.run({}, s, ctx().ctx);
+    await tools.schedule_callback!.run({}, s);
+    expect(f.callbacks).toEqual([{ bookingId: 'b1', target: 'client:renter-demo' }]);
+  });
+
+  it('scheduleCallbackNeedsTheOwnerLinkFirst', async () => {
+    const f = fakeOwner({ outcome: 'yes' });
+    const { tools, s } = await held(f.owner);
+    expect(await tools.schedule_callback!.run({}, s)).toBe('Error: a call back is only possible after the owner was texted a link.');
+    await tools.confirm_with_owner!.run({}, s, ctx().ctx);
+    expect(await tools.schedule_callback!.run({}, s)).toBe('Error: a call back is only possible after the owner was texted a link.');
+    expect(f.callbacks).toEqual([]);
+    expect(s.endRequested).toBe(false);
   });
 
   it('needsAHoldFirst', async () => {

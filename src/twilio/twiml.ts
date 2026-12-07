@@ -11,8 +11,8 @@ export function escapeXml(value: string): string {
     .replace(/'/g, '&apos;');
 }
 
-export function renterTwiml(cfg: Config, params: Record<string, string>): string {
-  return relayTwiml(cfg, RENTER_GREETING, { role: 'renter', ...params });
+export function renterTwiml(cfg: Config, params: Record<string, string>, greeting: string = RENTER_GREETING): string {
+  return relayTwiml(cfg, greeting, { role: 'renter', ...params });
 }
 
 export function ownerTwiml(cfg: Config, greeting: string, bookingId: string): string {

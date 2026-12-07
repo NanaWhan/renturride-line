@@ -208,4 +208,20 @@ describe('Coordinator', () => {
     expect(calls.placed).toEqual([]);
     expect(calls.ownerAnswer).toEqual([{ bookingId: 'b1', body: { outcome: 'yes', channel: 'call' } }]);
   });
+
+  it('scheduleCallbackNeedsAKnownBooking', () => {
+    const { coordinator } = setup();
+    expect(coordinator.scheduleCallback('nope', '+233244123456')).toBe(false);
+  });
+
+  it('linkAnswerAfterCallbackMarksTheAnswerFinal', async () => {
+    const { coordinator, calls } = setup();
+    void coordinator.requestOwnerAnswer(request(), 30000);
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(coordinator.scheduleCallback('b1', '+233244123456')).toBe(true);
+    expect(await coordinator.onLinkAnswer('b1', 'no')).toBe('failed');
+    expect(await coordinator.resolve('b1', { outcome: 'yes' })).toEqual({ status: 'duplicate' });
+    expect(calls.ownerAnswer.map((c) => c.body.outcome)).toEqual(['no_answer']);
+  });
 });
+

@@ -90,6 +90,8 @@ export function handleRelaySocket(socket: RelaySocket, deps: RelayDeps): { sessi
       if (msg.from) session.facts.callerPhone = msg.from;
       const bookingId = msg.customParameters?.bookingId;
       if (role === 'owner' && bookingId) session.facts.bookingId = bookingId;
+      const callerPhone = msg.customParameters?.callerPhone;
+      if (role === 'renter' && callerPhone) session.facts.callerPhone = callerPhone;
       deps.onSetup?.(session);
       return;
     }

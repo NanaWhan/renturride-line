@@ -19,6 +19,7 @@ export type CoordinatorBackend = Pick<BackendClient, 'ownerAnswer' | 'paymentLin
 export interface CoordinatorDeps {
   backend: CoordinatorBackend;
   placeCall(target: string, bookingId: string): Promise<string>;
+  placeRenterCall?(target: string, bookingId: string): Promise<string>;
   log(entry: Record<string, unknown>): void;
   simulatedYesMs?: number;
   forgetAfterMs?: number;
@@ -32,8 +33,15 @@ type Entry = {
   renterGone: boolean;
   noAnswerRecorded: boolean;
   final: boolean;
+  callback: Callback | undefined;
   timer: ReturnType<typeof setTimeout> | undefined;
 };
+
+export type CallbackKind = 'yes' | 'no' | 'expired';
+
+export type Callback = { target: string; car: string; kind?: CallbackKind };
+
+export type LinkAnswerStatus = 'called_back' | 'no_callback' | 'failed';
 
 export const DEFAULT_OWNER_TIMEOUT_MS = 30000;
 export const SIMULATED_OWNER_TARGET = 'simulated';
@@ -63,6 +71,7 @@ export class Coordinator {
       renterGone: false,
       noAnswerRecorded: false,
       final: false,
+      callback: undefined,
       timer: undefined,
     };
     this.entries.set(request.bookingId, entry);
@@ -122,6 +131,52 @@ export class Coordinator {
     entry.settle(result);
     if (result.outcome === 'yes' && !renterWasWaiting) await this.sendLinkDirectly(bookingId);
     return { status: 'recorded' };
+  }
+
+  scheduleCallback(bookingId: string, target: string): boolean {
+    const entry = this.entries.get(bookingId);
+    if (!entry) return false;
+    entry.callback ??= { target, car: entry.request.car };
+    return true;
+  }
+
+  callbackFor(bookingId: string): Callback | undefined {
+    return this.entries.get(bookingId)?.callback;
+  }
+
+  async onLinkAnswer(bookingId: string, outcome: 'yes' | 'no'): Promise<LinkAnswerStatus> {
+    const entry = this.entries.get(bookingId);
+    const callback = entry?.callback;
+    if (!entry || !callback || callback.kind) return 'no_callback';
+    entry.final = true;
+    entry.settle({ outcome });
+
+    let kind: CallbackKind = outcome;
+    if (outcome === 'yes') {
+      try {
+        const link = await this.deps.backend.paymentLink(bookingId);
+        if (!link.ok) {
+          kind = 'expired';
+          this.deps.log({ event: 'payment_link_refused', bookingId, code: link.code });
+        }
+      } catch (error) {
+        kind = 'expired';
+        this.deps.log({ event: 'payment_link_failed', bookingId, message: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    callback.kind = kind;
+
+    if (!this.deps.placeRenterCall) {
+      this.deps.log({ event: 'renter_callback_failed', bookingId, message: 'no renter dialler configured' });
+      return 'failed';
+    }
+    try {
+      await this.deps.placeRenterCall(callback.target, bookingId);
+      return 'called_back';
+    } catch (error) {
+      this.deps.log({ event: 'renter_callback_failed', bookingId, message: error instanceof Error ? error.message : String(error) });
+      return 'failed';
+    }
   }
 
   onRenterHangup(renterCallSid: string): void {

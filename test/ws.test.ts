@@ -165,6 +165,13 @@ describe('relay hooks for owner calls', () => {
     expect(seen).toEqual(['CA-owner']);
   });
 
+  it('renterCallbackTakesCallerPhoneFromParameters', () => {
+    const socket = new FakeSocket();
+    const relay = handleRelaySocket(socket, deps(new ReplayProvider([])));
+    socket.receive({ type: 'setup', callSid: 'CA-cb', from: '+15550000000', to: '+233244123456', customParameters: { role: 'renter', callerPhone: '+233244123456' } });
+    expect(relay.session()?.facts.callerPhone).toBe('+233244123456');
+  });
+
   it('renterSetupDoesNotTakeABookingId', () => {
     const socket = new FakeSocket();
     const relay = handleRelaySocket(socket, deps(new ReplayProvider([])));

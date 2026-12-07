@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ownerCallPlacer, type CreateCall } from '../../src/twilio/calls.js';
+import { ownerCallPlacer, renterCallbackPlacer, type CreateCall } from '../../src/twilio/calls.js';
 import { testConfig } from '../helpers.js';
 
 function fakeCreate() {
@@ -43,3 +43,18 @@ describe('ownerCallPlacer', () => {
     expect(made).toEqual([]);
   });
 });
+
+describe('renterCallbackPlacer', () => {
+  it('callsTheRenterBackWithCallbackTwiml', async () => {
+    const { made, create } = fakeCreate();
+    await renterCallbackPlacer(testConfig(), create)('+233244123456', 'b1');
+    expect(made).toEqual([{ to: '+233244123456', from: '+15550000000', url: 'https://voice.example.test/voice/callback?bookingId=b1', method: 'POST', timeout: 25 }]);
+  });
+
+  it('refusesAnythingButAPhoneOrBrowserClient', async () => {
+    const { made, create } = fakeCreate();
+    await expect(renterCallbackPlacer(testConfig(), create)('simulated', 'b1')).rejects.toThrow(/not a callable renter/);
+    expect(made).toEqual([]);
+  });
+});
+

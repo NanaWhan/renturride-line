@@ -4,6 +4,7 @@ import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { systemPromptFor } from './agent/prompts.js';
 import { BackendClient } from './backend/client.js';
 import type { Config } from './config.js';
+import { callbackGreeting, linkAnswer, validCallbackSignature } from './callbacks.js';
 import { Coordinator } from './coordinator.js';
 import { FallbackProvider } from './llm/fallback.js';
 import { GeminiProvider } from './llm/gemini.js';
@@ -12,7 +13,7 @@ import { logTurn } from './metrics.js';
 import { handleRelaySocket, type RelayDeps } from './relay.js';
 import { ownerGreeting, ownerKeyHandler, ownerTools } from './tools/owner.js';
 import { renterTools } from './tools/renter.js';
-import { ownerCallPlacer } from './twilio/calls.js';
+import { ownerCallPlacer, renterCallbackPlacer } from './twilio/calls.js';
 import { HANGUP_TWIML, ownerTwiml, renterTwiml, sayAndHangupTwiml } from './twilio/twiml.js';
 import { isValidTwilioRequest } from './twilio/verify.js';
 
@@ -37,7 +38,12 @@ function logEvent(entry: Record<string, unknown>): void {
 }
 
 function defaultCoordinator(cfg: Config): Coordinator {
-  return new Coordinator({ backend: BackendClient.fromConfig(cfg), placeCall: ownerCallPlacer(cfg), log: logEvent });
+  return new Coordinator({
+    backend: BackendClient.fromConfig(cfg),
+    placeCall: ownerCallPlacer(cfg),
+    placeRenterCall: renterCallbackPlacer(cfg),
+    log: logEvent,
+  });
 }
 
 function defaultDeps(cfg: Config, coordinator: Coordinator): RelayDeps {
@@ -103,6 +109,38 @@ export async function buildServer(
     }
     deps.logEvent({ event: 'call_status', callSid, status, owner: bookingId !== undefined });
     return reply.code(204).send();
+  });
+
+  app.post('/voice/callback', async (req, reply) => {
+    if (!signedBody(cfg, req)) return reply.code(403).send('Forbidden');
+    const bookingId = (req.query as Record<string, string | undefined>).bookingId ?? '';
+    const callback = coordinator.callbackFor(bookingId);
+    const twiml = callback?.kind
+      ? renterTwiml(cfg, { callerPhone: callback.target }, callbackGreeting(callback.kind, callback.car))
+      : sayAndHangupTwiml('Sorry, this call is no longer needed. Goodbye.');
+    return reply.type('text/xml').send(twiml);
+  });
+
+  await app.register(async (scope) => {
+    scope.addContentTypeParser('application/json', { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
+    scope.post('/backend/owner-answer', async (req, reply) => {
+      const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const signature = req.headers['x-signature'];
+      if (!validCallbackSignature(cfg.VOICE_CALLBACK_SECRET, raw, Array.isArray(signature) ? signature[0] : signature)) {
+        return reply.code(401).send({ code: 'bad_signature' });
+      }
+      let json: unknown;
+      try {
+        json = JSON.parse(raw.toString('utf8'));
+      } catch {
+        return reply.code(400).send({ code: 'bad_body' });
+      }
+      const parsed = linkAnswer.safeParse(json);
+      if (!parsed.success) return reply.code(400).send({ code: 'bad_body' });
+      const status = await coordinator.onLinkAnswer(parsed.data.bookingId, parsed.data.outcome);
+      deps.logEvent({ event: 'owner_link_answer', bookingId: parsed.data.bookingId, outcome: parsed.data.outcome, status });
+      return reply.code(204).send();
+    });
   });
 
   app.post('/connect-action', async (req, reply) => {
