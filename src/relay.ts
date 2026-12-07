@@ -20,9 +20,12 @@ export interface RelayDeps {
   onDtmf?(session: CallSession, digit: string, io: { say(text: string): void; end(): void }): boolean;
   onClose?(session: CallSession): void;
   endDelayMs?: number;
+  maxCallMs?: number;
 }
 
 export const END_DELAY_MS = 6000;
+export const MAX_CALL_MS = 10 * 60 * 1000;
+export const MAX_LENGTH_GOODBYE = "We've reached the ten minute limit for this call. Thanks for calling RentUrRide. Goodbye.";
 
 const relayMessage = z.discriminatedUnion('type', [
   z.object({
@@ -52,6 +55,7 @@ export function handleRelaySocket(socket: RelaySocket, deps: RelayDeps): { sessi
   let session: CallSession | undefined;
   const send = (msg: object) => socket.send(JSON.stringify(msg));
   let endScheduled = false;
+  let maxLengthTimer: ReturnType<typeof setTimeout> | undefined;
   const scheduleEnd = () => {
     if (endScheduled) return;
     endScheduled = true;
@@ -93,6 +97,14 @@ export function handleRelaySocket(socket: RelaySocket, deps: RelayDeps): { sessi
       const callerPhone = msg.customParameters?.callerPhone;
       if (role === 'renter' && callerPhone) session.facts.callerPhone = callerPhone;
       deps.onSetup?.(session);
+      const current = session;
+      clearTimeout(maxLengthTimer);
+      maxLengthTimer = setTimeout(() => {
+        current.abort();
+        deps.logEvent({ event: 'call_max_length', callSid: current.callSid });
+        send({ type: 'text', token: MAX_LENGTH_GOODBYE, last: true });
+        scheduleEnd();
+      }, deps.maxCallMs ?? MAX_CALL_MS);
       return;
     }
     if (msg.type === 'error') {
@@ -119,6 +131,7 @@ export function handleRelaySocket(socket: RelaySocket, deps: RelayDeps): { sessi
   });
 
   socket.on('close', () => {
+    clearTimeout(maxLengthTimer);
     session?.abort();
     if (session) deps.onClose?.(session);
   });

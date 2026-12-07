@@ -6,6 +6,7 @@ import { BackendClient } from './backend/client.js';
 import type { Config } from './config.js';
 import { callbackGreeting, linkAnswer, validCallbackSignature } from './callbacks.js';
 import { Coordinator } from './coordinator.js';
+import { CallRateLimiter, TOO_MANY_CALLS } from './guards.js';
 import { FallbackProvider } from './llm/fallback.js';
 import { GeminiProvider } from './llm/gemini.js';
 import { GroqProvider } from './llm/groq.js';
@@ -72,12 +73,12 @@ function defaultDeps(cfg: Config, coordinator: Coordinator): RelayDeps {
 
 export async function buildServer(
   cfg: Config,
-  overrides: Partial<RelayDeps> & { coordinator?: Coordinator } = {},
+  overrides: Partial<RelayDeps> & { coordinator?: Coordinator; limiter?: CallRateLimiter } = {},
 ): Promise<FastifyInstance> {
   const app = Fastify({ logger: false });
   await app.register(formbody);
   await app.register(websocket);
-  const { coordinator = defaultCoordinator(cfg), ...relayOverrides } = overrides;
+  const { coordinator = defaultCoordinator(cfg), limiter = new CallRateLimiter(), ...relayOverrides } = overrides;
   const deps: RelayDeps = { ...defaultDeps(cfg, coordinator), ...relayOverrides };
 
   app.get('/health', async () => ({ ok: true }));
@@ -85,6 +86,11 @@ export async function buildServer(
   app.post('/voice/incoming', async (req, reply) => {
     const params = signedBody(cfg, req);
     if (!params) return reply.code(403).send('Forbidden');
+    const from = params.From ?? '';
+    if (from && !limiter.allow(from)) {
+      deps.logEvent({ event: 'call_rate_limited', callSid: params.CallSid });
+      return reply.type('text/xml').send(sayAndHangupTwiml(TOO_MANY_CALLS));
+    }
     return reply.type('text/xml').send(renterTwiml(cfg, {}));
   });
 

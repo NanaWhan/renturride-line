@@ -1,4 +1,4 @@
-import type { LlmProvider, ToolCall, ToolSpec } from '../llm/types.js';
+import { QuotaExhaustedError, type LlmProvider, type ToolCall, type ToolSpec } from '../llm/types.js';
 import { logTurn, type TurnLog } from '../metrics.js';
 import type { CallSession } from './session.js';
 
@@ -20,6 +20,7 @@ export interface RunTurnOptions {
 export const FILLER = 'One moment. ';
 export const TOO_MANY_TOOLS = "Sorry, I couldn't finish that. Could you say it again?";
 export const PROVIDER_FAILED = "Sorry, I'm having trouble right now. Could you say that again?";
+export const QUOTA_EXHAUSTED = 'Sorry, our assistant is very busy right now. Please call back in a minute.';
 
 async function runTool(tools: ToolRegistry, call: ToolCall, session: CallSession, ctx: ToolContext): Promise<string> {
   const tool = tools[call.name];
@@ -100,7 +101,12 @@ export async function runTurn(
   } catch (caught) {
     if (signal.aborted) return;
     error = caught instanceof Error ? caught.message : String(caught);
-    speak(PROVIDER_FAILED);
+    if (caught instanceof QuotaExhaustedError) {
+      speak(QUOTA_EXHAUSTED);
+      session.endRequested = true;
+    } else {
+      speak(PROVIDER_FAILED);
+    }
     send({ type: 'text', token: '', last: true });
   } finally {
     clearTimeout(filler);

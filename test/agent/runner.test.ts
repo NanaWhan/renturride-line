@@ -3,6 +3,8 @@ import { CallSession } from '../../src/agent/session.js';
 import { runTurn, type ToolRegistry, type TurnLog } from '../../src/agent/runner.js';
 import { ReplayProvider } from '../../src/llm/replay.js';
 import { ScriptedProvider, done, httpError } from '../llm/fakes.js';
+import { QuotaExhaustedError } from '../../src/llm/types.js';
+import { QUOTA_EXHAUSTED } from '../../src/agent/runner.js';
 
 const searchSpec = { name: 'search_cars', description: 'Find cars', parameters: { type: 'object' } };
 
@@ -83,6 +85,21 @@ describe('runTurn', () => {
     expect(t.text()).toContain('Sorry');
     expect(t.sent.at(-1)).toEqual({ type: 'text', token: '', last: true });
     expect(t.logs[0]).toMatchObject({ error: 'HTTP 500' });
+  });
+
+  it('quotaExhaustedSpeaksAndEnds', async () => {
+    const t = setup();
+    const provider = new ScriptedProvider('groq', [{ type: 'throw', error: new QuotaExhaustedError('groq and gemini are both rate limited') }]);
+    await runTurn(t.session, provider, t.tools, t.send, t.opts);
+    expect(t.text()).toBe(QUOTA_EXHAUSTED);
+    expect(QUOTA_EXHAUSTED).toBe('Sorry, our assistant is very busy right now. Please call back in a minute.');
+    expect(t.session.endRequested).toBe(true);
+  });
+
+  it('otherProviderErrorsDoNotEndTheCall', async () => {
+    const t = setup();
+    await runTurn(t.session, new ScriptedProvider('groq', [{ type: 'throw', error: httpError(500) }]), t.tools, t.send, t.opts);
+    expect(t.session.endRequested).toBe(false);
   });
 
   it('sendsOneMomentFillerAfter1500ms', async () => {

@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import twilio from 'twilio';
 import { describe, expect, it, vi } from 'vitest';
-import { handleRelaySocket, type RelayDeps } from '../src/relay.js';
+import { handleRelaySocket, MAX_LENGTH_GOODBYE, type RelayDeps } from '../src/relay.js';
 import { buildServer } from '../src/server.js';
 import type { ChatMessage, LlmProvider, StreamEvent, ToolSpec } from '../src/llm/types.js';
 import { ReplayProvider } from '../src/llm/replay.js';
@@ -225,6 +225,52 @@ describe('relay hooks for owner calls', () => {
     socket.receive(prompt('yes it is free'));
     await vi.waitFor(() => expect(socket.sent.at(-1)).toEqual({ type: 'end' }));
     expect(socket.tokens()).toBe('Goodbye.');
+  });
+
+  it('endsAtTenMinutes', async () => {
+    vi.useFakeTimers();
+    try {
+      const socket = new FakeSocket();
+      handleRelaySocket(socket, { ...deps(new ReplayProvider([])), endDelayMs: 5000 });
+      socket.receive(setupMsg('renter'));
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000 - 1);
+      expect(socket.sent).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(socket.sent).toEqual([{ type: 'text', token: MAX_LENGTH_GOODBYE, last: true }]);
+      expect(MAX_LENGTH_GOODBYE).toBe("We've reached the ten minute limit for this call. Thanks for calling RentUrRide. Goodbye.");
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(socket.sent.at(-1)).toEqual({ type: 'end' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('maxLengthAbortsARunningTurn', async () => {
+    vi.useFakeTimers();
+    try {
+      const socket = new FakeSocket();
+      const relay = handleRelaySocket(socket, { ...deps(new ReplayProvider([])), maxCallMs: 1000 });
+      socket.receive(setupMsg('renter'));
+      const signal = relay.session()!.startTurn();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(signal.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('noLengthGoodbyeAfterTheCallClosed', async () => {
+    vi.useFakeTimers();
+    try {
+      const socket = new FakeSocket();
+      handleRelaySocket(socket, { ...deps(new ReplayProvider([])), maxCallMs: 1000 });
+      socket.receive(setupMsg('renter'));
+      socket.emit('close');
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(socket.sent).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('closeRunsOnClose', () => {
