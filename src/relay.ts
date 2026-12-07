@@ -27,6 +27,8 @@ export const END_DELAY_MS = 6000;
 export const MAX_CALL_MS = 10 * 60 * 1000;
 export const MAX_LENGTH_GOODBYE = "We've reached the ten minute limit for this call. Thanks for calling RentUrRide. Goodbye.";
 
+const CLIENT_TARGET = /^client:[A-Za-z0-9_-]+$/;
+
 const relayMessage = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('setup'),
@@ -96,6 +98,15 @@ export function handleRelaySocket(socket: RelaySocket, deps: RelayDeps): { sessi
       if (role === 'owner' && bookingId) session.facts.bookingId = bookingId;
       const callerPhone = msg.customParameters?.callerPhone;
       if (role === 'renter' && callerPhone) session.facts.callerPhone = callerPhone;
+      if (role === 'renter') {
+        const ownerTarget = msg.customParameters?.ownerTarget;
+        if (ownerTarget !== undefined) {
+          if (CLIENT_TARGET.test(ownerTarget)) session.facts.ownerTarget = ownerTarget;
+          else deps.logEvent({ event: 'relay_bad_owner_target', callSid: msg.callSid });
+        }
+        const callerName = msg.customParameters?.callerName;
+        if (callerName && callerName.length <= 40) session.facts.callerName = callerName;
+      }
       deps.onSetup?.(session);
       const current = session;
       clearTimeout(maxLengthTimer);

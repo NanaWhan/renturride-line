@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import formbody from '@fastify/formbody';
 import websocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
@@ -15,6 +16,7 @@ import { handleRelaySocket, type RelayDeps } from './relay.js';
 import { ownerGreeting, ownerKeyHandler, ownerTools } from './tools/owner.js';
 import { renterTools } from './tools/renter.js';
 import { ownerCallPlacer, renterCallbackPlacer } from './twilio/calls.js';
+import { demoConfigured, newPair, ownerTargetFor, PAIR_PATTERN, RENTER_CLIENT_PATTERN, voiceToken } from './twilio/token.js';
 import { HANGUP_TWIML, ownerTwiml, renterTwiml, sayAndHangupTwiml } from './twilio/twiml.js';
 import { isValidTwilioRequest } from './twilio/verify.js';
 
@@ -71,17 +73,64 @@ function defaultDeps(cfg: Config, coordinator: Coordinator): RelayDeps {
   };
 }
 
+const TOKENS_PER_HOUR = 20;
+const PUBLIC_DIR = new URL('../public/', import.meta.url);
+
 export async function buildServer(
   cfg: Config,
-  overrides: Partial<RelayDeps> & { coordinator?: Coordinator; limiter?: CallRateLimiter } = {},
+  overrides: Partial<RelayDeps> & { coordinator?: Coordinator; limiter?: CallRateLimiter; tokenLimiter?: CallRateLimiter } = {},
 ): Promise<FastifyInstance> {
   const app = Fastify({ logger: false });
   await app.register(formbody);
   await app.register(websocket);
-  const { coordinator = defaultCoordinator(cfg), limiter = new CallRateLimiter(), ...relayOverrides } = overrides;
+  const {
+    coordinator = defaultCoordinator(cfg),
+    limiter = new CallRateLimiter(),
+    tokenLimiter = new CallRateLimiter(TOKENS_PER_HOUR),
+    ...relayOverrides
+  } = overrides;
   const deps: RelayDeps = { ...defaultDeps(cfg, coordinator), ...relayOverrides };
+  const demoHtml = readFileSync(new URL('demo.html', PUBLIC_DIR), 'utf8');
+  const demoScript = readFileSync(new URL('demo.js', PUBLIC_DIR), 'utf8');
 
   app.get('/health', async () => ({ ok: true }));
+
+  app.get('/demo', async (_req, reply) => reply.type('text/html; charset=utf-8').send(demoHtml));
+
+  app.get('/demo.js', async (_req, reply) => reply.type('text/javascript; charset=utf-8').send(demoScript));
+
+  app.get('/token', async (req, reply) => {
+    if (!demoConfigured(cfg)) return reply.code(503).send({ error: 'demo_not_configured' });
+    const query = req.query as Record<string, unknown>;
+    const role = query.role as string | undefined;
+    if (role !== 'renter' && role !== 'owner') return reply.code(400).send({ error: 'bad_role' });
+    const given = query.pair;
+    if (given === undefined ? role === 'owner' : typeof given !== 'string' || !PAIR_PATTERN.test(given)) {
+      return reply.code(400).send({ error: 'bad_pair' });
+    }
+    if (!tokenLimiter.allow(req.ip)) {
+      deps.logEvent({ event: 'token_rate_limited', role });
+      return reply.code(429).send({ error: 'rate_limited' });
+    }
+    const pair = typeof given === 'string' ? given : newPair();
+    return reply.header('cache-control', 'no-store').send({ ...voiceToken(cfg, role, pair), pair });
+  });
+
+  app.post('/voice/client', async (req, reply) => {
+    const params = signedBody(cfg, req);
+    if (!params) return reply.code(403).send('Forbidden');
+    const from = params.From ?? '';
+    const pair = RENTER_CLIENT_PATTERN.exec(from)?.[1];
+    if (!pair) {
+      deps.logEvent({ event: 'voice_client_refused', callSid: params.CallSid });
+      return reply.type('text/xml').send(sayAndHangupTwiml('Sorry, this demo line only takes calls from the demo page. Goodbye.'));
+    }
+    if (!limiter.allow(from)) {
+      deps.logEvent({ event: 'call_rate_limited', callSid: params.CallSid });
+      return reply.type('text/xml').send(sayAndHangupTwiml(TOO_MANY_CALLS));
+    }
+    return reply.type('text/xml').send(renterTwiml(cfg, { ownerTarget: ownerTargetFor(pair), callerName: 'Judge' }));
+  });
 
   app.post('/voice/incoming', async (req, reply) => {
     const params = signedBody(cfg, req);

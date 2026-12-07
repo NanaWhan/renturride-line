@@ -214,6 +214,44 @@ describe('relay hooks for owner calls', () => {
     expect(relay.session()?.history[0]).toEqual({ role: 'user', content: 'The caller pressed 5.' });
   });
 
+  it('relayTakesClientOwnerTargetOnly', () => {
+    const setup = (customParameters: Record<string, string>) => {
+      const socket = new FakeSocket();
+      const events: unknown[] = [];
+      const relay = handleRelaySocket(socket, deps(new ReplayProvider([]), events));
+      socket.receive({ ...setupMsg('renter'), customParameters: { role: 'renter', ...customParameters } });
+      return { session: relay.session()!, events };
+    };
+    expect(setup({ ownerTarget: 'client:owner-demo' }).session.facts.ownerTarget).toBe('client:owner-demo');
+    for (const bad of ['+233244000001', 'simulated', 'client:', 'client:a b']) {
+      const { session, events } = setup({ ownerTarget: bad });
+      expect(session.facts.ownerTarget).toBeUndefined();
+      expect(events).toContainEqual(expect.objectContaining({ event: 'relay_bad_owner_target' }));
+    }
+    expect(setup({}).session.facts.ownerTarget).toBeUndefined();
+  });
+
+  it('relayTakesCallerNameOfOneToFortyCharacters', () => {
+    const name = (value: string) => {
+      const socket = new FakeSocket();
+      const relay = handleRelaySocket(socket, deps(new ReplayProvider([])));
+      socket.receive({ ...setupMsg('renter'), customParameters: { role: 'renter', callerName: value } });
+      return relay.session()!.facts.callerName;
+    };
+    expect(name('Judge')).toBe('Judge');
+    expect(name('x'.repeat(40))).toBe('x'.repeat(40));
+    expect(name('x'.repeat(41))).toBeUndefined();
+    expect(name('')).toBeUndefined();
+  });
+
+  it('ownerSetupIgnoresOwnerTargetAndCallerName', () => {
+    const socket = new FakeSocket();
+    const relay = handleRelaySocket(socket, deps(new ReplayProvider([])));
+    socket.receive({ ...ownerSetup, customParameters: { role: 'owner', bookingId: 'b1', ownerTarget: 'client:owner-demo', callerName: 'Judge' } });
+    expect(relay.session()?.facts.ownerTarget).toBeUndefined();
+    expect(relay.session()?.facts.callerName).toBeUndefined();
+  });
+
   it('endRequestedDuringATurnEndsAfterIt', async () => {
     const socket = new FakeSocket();
     const relay = handleRelaySocket(socket, {

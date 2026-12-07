@@ -1,0 +1,146 @@
+(function () {
+  'use strict';
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  function setStatus(el, text, isError) {
+    el.textContent = text;
+    el.classList.toggle('error', Boolean(isError));
+  }
+
+  var pair = null;
+
+  function fetchToken(role) {
+    var url = '/token?role=' + role + (pair ? '&pair=' + pair : '');
+    return fetch(url, { cache: 'no-store' }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (body) {
+        if (res.ok) {
+          if (role === 'renter') pair = body.pair;
+          return body.token;
+        }
+        if (res.status === 503) throw new Error('The demo is not set up on this server yet.');
+        if (res.status === 429) throw new Error('Too many demo sessions from your network. Please try again later.');
+        throw new Error('Could not get a demo token (' + (body.error || res.status) + ').');
+      });
+    });
+  }
+
+  var renter = {
+    status: $('renter-status'),
+    callButton: $('renter-call'),
+    hangupButton: $('renter-hangup'),
+    device: null,
+    call: null
+  };
+
+  function renterIdle(text, isError) {
+    renter.call = null;
+    renter.callButton.disabled = false;
+    renter.hangupButton.disabled = true;
+    setStatus(renter.status, text, isError);
+  }
+
+  function renterStart() {
+    renter.callButton.disabled = true;
+    setStatus(renter.status, 'Getting ready', false);
+    fetchToken('renter')
+      .then(function (token) {
+        if (renter.device) renter.device.destroy();
+        renter.device = new Twilio.Device(token, { logLevel: 'error' });
+        renter.device.on('error', function (error) {
+          renterIdle('Phone error: ' + error.message, true);
+        });
+        setStatus(renter.status, 'Calling', false);
+        return renter.device.connect();
+      })
+      .then(function (call) {
+        renter.call = call;
+        renter.hangupButton.disabled = false;
+        call.on('accept', function () { setStatus(renter.status, 'Connected. Say hello to the assistant.', false); });
+        call.on('disconnect', function () { renterIdle('Call ended', false); });
+        call.on('cancel', function () { renterIdle('Call ended', false); });
+        call.on('error', function (error) { renterIdle('Call error: ' + error.message, true); });
+      })
+      .catch(function (error) {
+        renterIdle(error.message || String(error), true);
+      });
+  }
+
+  renter.callButton.addEventListener('click', renterStart);
+  renter.hangupButton.addEventListener('click', function () {
+    if (renter.call) renter.call.disconnect();
+  });
+
+  var owner = {
+    status: $('owner-status'),
+    incoming: $('owner-incoming'),
+    keypad: $('owner-keypad'),
+    answerButton: $('owner-answer'),
+    device: null,
+    call: null
+  };
+
+  function ownerIdle(text, isError) {
+    owner.call = null;
+    owner.incoming.hidden = true;
+    owner.keypad.hidden = true;
+    setStatus(owner.status, text, isError);
+  }
+
+  function ownerAttach(call) {
+    owner.call = call;
+    call.on('cancel', function () { ownerIdle('Waiting for calls', false); });
+    call.on('disconnect', function () { ownerIdle('Waiting for calls', false); });
+    call.on('error', function (error) { ownerIdle('Call error: ' + error.message, true); });
+  }
+
+  function ownerStart() {
+    fetchToken('renter')
+      .then(function () { return fetchToken('owner'); })
+      .then(function (token) {
+        owner.device = new Twilio.Device(token, { logLevel: 'error' });
+        owner.device.on('error', function (error) {
+          ownerIdle('Phone error: ' + error.message, true);
+        });
+        owner.device.on('tokenWillExpire', function () {
+          fetchToken('owner')
+            .then(function (fresh) { owner.device.updateToken(fresh); })
+            .catch(function (error) {
+              setStatus(owner.status, 'Could not refresh the owner phone: ' + (error.message || String(error)), true);
+            });
+        });
+        owner.device.on('incoming', function (call) {
+          ownerAttach(call);
+          setStatus(owner.status, 'Incoming call', false);
+          owner.incoming.hidden = false;
+        });
+        return owner.device.register();
+      })
+      .then(function () {
+        setStatus(owner.status, 'Waiting for calls', false);
+      })
+      .catch(function (error) {
+        ownerIdle(error.message || String(error), true);
+      });
+  }
+
+  owner.answerButton.addEventListener('click', function () {
+    if (!owner.call) return;
+    owner.call.accept();
+    owner.incoming.hidden = true;
+    owner.keypad.hidden = false;
+    setStatus(owner.status, 'On a call. Press 1 for yes or 2 for no.', false);
+  });
+
+  ['1', '2'].forEach(function (digit) {
+    $('owner-key-' + digit).addEventListener('click', function () {
+      if (owner.call) owner.call.sendDigits(digit);
+    });
+  });
+
+  $('owner-hangup').addEventListener('click', function () {
+    if (owner.call) owner.call.disconnect();
+  });
+
+  ownerStart();
+})();
