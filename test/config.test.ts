@@ -6,7 +6,7 @@ describe('loadConfig', () => {
   it('applies defaults for optional settings', () => {
     const cfg = loadConfig(testEnv);
     expect(cfg.PORT).toBe(8080);
-    expect(cfg.GROQ_MODEL).toBe('gpt-oss-120b');
+    expect(cfg.GROQ_MODEL).toBe('openai/gpt-oss-120b');
     expect(cfg.OWNER_TARGET_FOR_PHONE_CALLERS).toBe('simulated');
   });
 
@@ -25,7 +25,7 @@ describe('loadChatConfig', async () => {
 
   it('needsOnlyModelAndBackendKeys', () => {
     const cfg = loadChatConfig({ GROQ_API_KEY: 'g', GEMINI_API_KEY: 'm', GEMINI_MODEL: 'flash', BACKEND_BASE_URL: 'http://localhost:5000', VOICE_SERVICE_TOKEN: 't' });
-    expect(cfg.GROQ_MODEL).toBe('gpt-oss-120b');
+    expect(cfg.GROQ_MODEL).toBe('openai/gpt-oss-120b');
   });
 
   it('listsMissingChatKeys', () => {

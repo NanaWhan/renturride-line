@@ -15,7 +15,7 @@ const schema = z.object({
   TWILIO_TWIML_APP_SID: z.string().optional(),
   TWILIO_NUMBER: required,
   GROQ_API_KEY: required,
-  GROQ_MODEL: z.string().min(1).default('gpt-oss-120b'),
+  GROQ_MODEL: z.string().min(1).default('openai/gpt-oss-120b'),
   GEMINI_API_KEY: required,
   GEMINI_MODEL: required,
   BACKEND_BASE_URL: z.url(),

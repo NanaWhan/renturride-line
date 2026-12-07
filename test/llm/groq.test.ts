@@ -34,7 +34,7 @@ describe('GroqProvider', () => {
       { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: 'ea":"Osu"}' } }] } }] },
       { choices: [], usage: { prompt_tokens: 120, completion_tokens: 15 } },
     ]);
-    const events = await collect(new GroqProvider(client, 'gpt-oss-120b').stream([], [searchTool], new AbortController().signal));
+    const events = await collect(new GroqProvider(client, 'openai/gpt-oss-120b').stream([], [searchTool], new AbortController().signal));
     expect(events).toEqual([
       { type: 'text', delta: 'Let me check.' },
       { type: 'tool_calls', calls: [{ id: 'call_1', name: 'search_cars', args: { area: 'Osu' } }] },
@@ -51,11 +51,11 @@ describe('GroqProvider', () => {
       { role: 'assistant', toolCalls: [{ id: 'call_1', name: 'search_cars', args: { area: 'Osu' } }] },
       { role: 'tool', toolCallId: 'call_1', name: 'search_cars', content: '[]' },
     ];
-    await collect(new GroqProvider(client, 'gpt-oss-120b').stream(messages, [searchTool], signal));
+    await collect(new GroqProvider(client, 'openai/gpt-oss-120b').stream(messages, [searchTool], signal));
     const [request] = requests;
     expect(request?.options.signal).toBe(signal);
     expect(request?.body).toMatchObject({
-      model: 'gpt-oss-120b',
+      model: 'openai/gpt-oss-120b',
       stream: true,
       stream_options: { include_usage: true },
       tools: [{ type: 'function', function: { name: 'search_cars', description: 'Find cars', parameters: searchTool.parameters } }],
