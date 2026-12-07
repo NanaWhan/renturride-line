@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { CallSession, applyInterrupt } from '../../src/agent/session.js';
+import { FILLER, STILL_WORKING } from '../../src/agent/runner.js';
+import { CallSession, HOLD_ON, applyInterrupt } from '../../src/agent/session.js';
 
 function sessionWithTurns(n: number): CallSession {
   const s = new CallSession('CA1', 'renter');
@@ -28,6 +29,16 @@ describe('CallSession', () => {
     expect(messages.at(-1)).toEqual({ role: 'assistant', content: 'assistant 9' });
   });
 
+  it('factsLineSaysCallerPhoneIsKnownWithoutTheNumber', () => {
+    const s = sessionWithTurns(1);
+    s.facts.callerPhone = '+233244000000';
+    s.facts.area = 'Osu';
+    const line = s.trimmedMessages('SYSTEM')[1];
+    expect(line).toEqual({ role: 'system', content: 'Known so far: callerPhone: known; area: Osu.' });
+    expect(JSON.stringify(s.trimmedMessages('SYSTEM'))).not.toContain('233244000000');
+    expect(s.facts.callerPhone).toBe('+233244000000');
+  });
+
   it('trimOmitsFactsLineWhenNoFacts', () => {
     const s = sessionWithTurns(2);
     const messages = s.trimmedMessages('SYSTEM');
@@ -45,12 +56,19 @@ describe('CallSession', () => {
   });
 });
 
+function reply(s: CallSession, content: string): AbortSignal {
+  const signal = s.startTurn();
+  const message = { role: 'assistant' as const, content };
+  s.history.push(message);
+  s.currentReply = { turn: s.turn, message };
+  return signal;
+}
+
 describe('applyInterrupt', () => {
   it('interruptTruncatesAndAborts', () => {
     const s = new CallSession('CA1', 'renter');
     s.history.push({ role: 'user', content: 'Any cars?' });
-    s.history.push({ role: 'assistant', content: 'I found a Toyota Corolla for 450 cedis a day and a Honda Fit' });
-    const signal = s.startTurn();
+    const signal = reply(s, 'I found a Toyota Corolla for 450 cedis a day and a Honda Fit');
     applyInterrupt(s, 'I found a Toyota Corolla');
     expect(s.history.at(-1)).toEqual({ role: 'assistant', content: 'I found a Toyota Corolla' });
     expect(signal.aborted).toBe(true);
@@ -58,7 +76,7 @@ describe('applyInterrupt', () => {
 
   it('keepsTextWhenUtteranceNotFound', () => {
     const s = new CallSession('CA1', 'renter');
-    s.history.push({ role: 'assistant', content: 'Hello there' });
+    reply(s, 'Hello there');
     applyInterrupt(s, 'something else');
     expect(s.history.at(-1)).toEqual({ role: 'assistant', content: 'Hello there' });
   });
@@ -66,9 +84,64 @@ describe('applyInterrupt', () => {
   it('dropsAssistantTextWhenNothingWasHeard', () => {
     const s = new CallSession('CA1', 'renter');
     s.history.push({ role: 'user', content: 'Hi' });
-    s.history.push({ role: 'assistant', content: 'Hello there' });
+    reply(s, 'Hello there');
     applyInterrupt(s, '');
     expect(s.history).toEqual([{ role: 'user', content: 'Hi' }]);
+  });
+
+  it('anEmptyInterruptBeforeThisTurnSpeaksLeavesTheEarlierReplyAlone', () => {
+    const s = new CallSession('CA1', 'renter');
+    s.history.push({ role: 'user', content: 'Hi' });
+    reply(s, 'Hello there');
+    s.history.push({ role: 'user', content: 'Cars in Osu?' });
+    s.startTurn();
+    applyInterrupt(s, '');
+    expect(s.history).toEqual([
+      { role: 'user', content: 'Hi' },
+      { role: 'assistant', content: 'Hello there' },
+      { role: 'user', content: 'Cars in Osu?' },
+    ]);
+  });
+
+  it('aTextualInterruptBeforeThisTurnSpeaksLeavesTheEarlierReplyAlone', () => {
+    const s = new CallSession('CA1', 'renter');
+    reply(s, 'I found a Toyota Corolla for 450 cedis');
+    s.startTurn();
+    applyInterrupt(s, 'I found a Toyota');
+    expect(s.history.at(-1)).toEqual({ role: 'assistant', content: 'I found a Toyota Corolla for 450 cedis' });
+  });
+
+  it.each([
+    ['filler', FILLER],
+    ['progress line', STILL_WORKING],
+    ['hold on line', HOLD_ON],
+  ])('trimsTheReplyWhenTheHeardTextStartsWithThe%s', (_name, lead) => {
+    const s = new CallSession('CA1', 'renter');
+    reply(s, 'I found a Toyota Corolla for 450 cedis');
+    applyInterrupt(s, `${lead}I found a Toyota`);
+    expect(s.history.at(-1)).toEqual({ role: 'assistant', content: 'I found a Toyota' });
+  });
+
+  it('dropsTheReplyWhenOnlyAFillerWasHeard', () => {
+    const s = new CallSession('CA1', 'renter');
+    reply(s, 'I found a Toyota Corolla');
+    applyInterrupt(s, FILLER);
+    expect(s.history).toEqual([]);
+  });
+
+  it('stillLeavesTheReplyAloneWhenItIsNotFoundAfterTrimmingTheLeadIn', () => {
+    const s = new CallSession('CA1', 'renter');
+    reply(s, 'I found a Toyota Corolla');
+    applyInterrupt(s, `${FILLER}something else`);
+    expect(s.history.at(-1)).toEqual({ role: 'assistant', content: 'I found a Toyota Corolla' });
+  });
+
+  it('startTurnForgetsTheCurrentReply', () => {
+    const s = new CallSession('CA1', 'renter');
+    reply(s, 'Hello there');
+    expect(s.currentReply?.message.content).toBe('Hello there');
+    s.startTurn();
+    expect(s.currentReply).toBeUndefined();
   });
 
   it('trimDropsToolCallsThatNeverGotResults', () => {

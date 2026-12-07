@@ -1,5 +1,6 @@
 app = 'renturride-line'
 primary_region = 'iad'
+kill_timeout = '15s'
 
 [build]
 

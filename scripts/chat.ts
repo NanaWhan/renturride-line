@@ -11,10 +11,10 @@ import { Coordinator, SIMULATED_OWNER_TARGET } from '../src/coordinator.js';
 import { FallbackProvider } from '../src/llm/fallback.js';
 import { GeminiProvider } from '../src/llm/gemini.js';
 import { GroqProvider } from '../src/llm/groq.js';
-import { ReplayProvider } from '../src/llm/replay.js';
 import type { LlmProvider, StreamEvent } from '../src/llm/types.js';
 import { currentHold, markOwnerYes, renterTools } from '../src/tools/renter.js';
 import { RENTER_GREETING } from '../src/twilio/twiml.js';
+import { ReplayProvider } from '../test/llm/fakes.js';
 
 const { values } = parseArgs({
   options: {

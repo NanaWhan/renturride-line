@@ -134,7 +134,7 @@ Production build: `npm run build`, then `npm start`. For Fly.io and the Twilio c
 | --- | --- |
 | `src/agent/` | The turn loop (`runner.ts`), call state (`session.ts`) and system prompts (`prompts.ts`) |
 | `src/tools/` | Tools the model can call: `renter.ts` (search, hold, owner check, payment link, status, call back) and `owner.ts` (record the owner's answer, keypad handler) |
-| `src/llm/` | Groq and Gemini providers, the fallback with time limits, and a replay provider for tests |
+| `src/llm/` | Groq and Gemini providers and the fallback with time limits (the replay provider for tests is in `test/llm/fakes.ts`) |
 | `src/twilio/` | TwiML, signature check, outbound calls, browser demo tokens |
 | `src/backend/` | Client for the RentUrRide voice endpoints and the wake-up ping |
 | `src/relay.ts`, `src/server.ts` | The Conversation Relay WebSocket handler and the Fastify routes |

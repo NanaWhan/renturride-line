@@ -1,8 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CallSession } from '../../src/agent/session.js';
 import { runTurn, type ToolRegistry, type TurnLog } from '../../src/agent/runner.js';
-import { ReplayProvider } from '../../src/llm/replay.js';
-import { ScriptedProvider, done, httpError, type Step } from '../llm/fakes.js';
+import { ReplayProvider, ScriptedProvider, done, httpError, type Step } from '../llm/fakes.js';
 import { FallbackProvider } from '../../src/llm/fallback.js';
 import { QuotaExhaustedError, type LlmProvider } from '../../src/llm/types.js';
 import { FILLER, PROVIDER_FAILED, QUOTA_EXHAUSTED, STILL_WORKING } from '../../src/agent/runner.js';
@@ -50,6 +49,36 @@ describe('runTurn', () => {
       { role: 'tool', toolCallId: 'c1', name: 'search_cars', content: 'One car: Toyota Corolla 2019, 450 cedis a day.' },
       { role: 'assistant', content: 'I found a Corolla.' },
     ]);
+  });
+
+  it('remembersTheReplyOfTheRunningTurnAsTheCurrentReply', async () => {
+    const t = setup();
+    const provider = new ReplayProvider([[{ type: 'text', delta: 'I found ' }, { type: 'text', delta: 'a Corolla.' }, done]]);
+    await runTurn(t.session, provider, t.tools, t.send, t.opts);
+    const reply = t.session.history.at(-1);
+    expect(reply).toEqual({ role: 'assistant', content: 'I found a Corolla.' });
+    expect(t.session.currentReply).toEqual({ turn: 1, message: reply });
+    expect(t.session.currentReply?.message).toBe(reply);
+  });
+
+  it('theCurrentReplyIsTheLatestTextMessageOfTheTurn', async () => {
+    const t = setup();
+    const provider = new ReplayProvider([
+      [{ type: 'text', delta: 'Checking. ' }, ...toolTurn()],
+      [{ type: 'text', delta: 'Done.' }, done],
+    ]);
+    await runTurn(t.session, provider, t.tools, t.send, t.opts);
+    expect(t.session.currentReply?.message.content).toBe('Done.');
+  });
+
+  it('aNewTurnStartsWithNoCurrentReply', async () => {
+    const t = setup();
+    await runTurn(t.session, new ReplayProvider([[{ type: 'text', delta: 'One.' }, done]]), t.tools, t.send, t.opts);
+    expect(t.session.currentReply?.turn).toBe(1);
+    const second = runTurn(t.session, new ReplayProvider([[{ type: 'text', delta: 'Two.' }, done]]), t.tools, t.send, t.opts);
+    expect(t.session.currentReply).toBeUndefined();
+    await second;
+    expect(t.session.currentReply?.turn).toBe(2);
   });
 
   it('stopsAfterFourToolRounds', async () => {

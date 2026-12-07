@@ -1,11 +1,18 @@
 import { EventEmitter } from 'node:events';
 import twilio from 'twilio';
 import { describe, expect, it, vi } from 'vitest';
-import { handleRelaySocket, HOLD_ON, MAX_LENGTH_GOODBYE, type RelayDeps } from '../src/relay.js';
+import {
+  CallRegistry,
+  handleRelaySocket,
+  HOLD_ON,
+  MAX_LENGTH_GOODBYE,
+  OWNER_FINISH_MS,
+  RECONNECT_GRACE_MS,
+  type RelayDeps,
+} from '../src/relay.js';
 import { buildServer } from '../src/server.js';
 import type { ChatMessage, LlmProvider, StreamEvent, ToolSpec } from '../src/llm/types.js';
-import { ReplayProvider } from '../src/llm/replay.js';
-import { done } from './llm/fakes.js';
+import { done, ReplayProvider } from './llm/fakes.js';
 import { testConfig } from './helpers.js';
 
 class FakeSocket extends EventEmitter {
@@ -45,7 +52,7 @@ const setupMsg = (role?: string) => ({
 const prompt = (text: string) => ({ type: 'prompt', voicePrompt: text, lang: 'en-US', last: true });
 
 class TwoTurnProvider implements LlmProvider {
-  readonly name = 'replay' as const;
+  readonly name = 'groq' as const;
   calls = 0;
   async *stream(_m: ChatMessage[], _t: ToolSpec[], signal: AbortSignal): AsyncIterable<StreamEvent> {
     const n = ++this.calls;
@@ -332,18 +339,25 @@ describe('relay hooks for owner calls', () => {
     }
   });
 
-  it('closeRunsOnClose', () => {
-    const socket = new FakeSocket();
-    const closed: string[] = [];
-    handleRelaySocket(socket, { ...deps(new ReplayProvider([])), onClose: (s) => void closed.push(`${s.role}:${s.callSid}`) });
-    socket.receive(setupMsg('renter'));
-    socket.emit('close');
-    expect(closed).toEqual(['renter:CA1']);
+  it('closeRunsOnCloseOnceTheReconnectGraceIsOver', async () => {
+    vi.useFakeTimers();
+    try {
+      const socket = new FakeSocket();
+      const closed: string[] = [];
+      handleRelaySocket(socket, { ...deps(new ReplayProvider([])), onClose: (s) => void closed.push(`${s.role}:${s.callSid}`) });
+      socket.receive(setupMsg('renter'));
+      socket.emit('close');
+      expect(closed).toEqual([]);
+      await vi.advanceTimersByTimeAsync(RECONNECT_GRACE_MS);
+      expect(closed).toEqual(['renter:CA1']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
 class CallLog implements LlmProvider {
-  readonly name = 'replay' as const;
+  readonly name = 'groq' as const;
   seen: ChatMessage[][] = [];
   constructor(private readonly script: StreamEvent[][]) {}
   async *stream(messages: ChatMessage[], _t: ToolSpec[], _s: AbortSignal): AsyncIterable<StreamEvent> {
@@ -511,6 +525,391 @@ describe('caller speech while confirm_with_owner waits', () => {
     await vi.waitFor(() => expect(provider.seen).toHaveLength(3));
     expect(events).toContainEqual(expect.objectContaining({ event: 'relay_turn_failed', message: 'log sink down' }));
     expect(lastMessage(provider, 2)).toEqual({ role: 'user', content: 'hello?' });
+  });
+});
+
+describe('call lifecycle', () => {
+  const flush = () => vi.advanceTimersByTimeAsync(0);
+  const hello = () =>
+    new ReplayProvider([
+      [{ type: 'text', delta: 'Hello.' }, done],
+      [{ type: 'text', delta: 'Again.' }, done],
+    ]);
+
+  function lifecycle(overrides: Partial<RelayDeps> = {}, provider: LlmProvider = hello()) {
+    const registry = new CallRegistry();
+    const events: unknown[] = [];
+    const closed: string[] = [];
+    const base: RelayDeps = { ...deps(provider, events), registry, onClose: (s) => void closed.push(s.callSid), ...overrides };
+    return { registry, events, closed, base };
+  }
+
+  it('aReconnectWithTheSameCallSidKeepsTheSessionAndTheOriginalTimer', async () => {
+    vi.useFakeTimers();
+    try {
+      const { registry, events, closed, base } = lifecycle({ maxCallMs: 60_000 });
+      const first = new FakeSocket();
+      const firstRelay = handleRelaySocket(first, base);
+      first.receive(setupMsg('renter'));
+      first.receive(prompt('hi'));
+      await flush();
+      const session = firstRelay.session()!;
+      const history = [...session.history];
+      expect(history).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(50_000);
+      first.emit('close');
+      await vi.advanceTimersByTimeAsync(5000);
+      const second = new FakeSocket();
+      const secondRelay = handleRelaySocket(second, base);
+      second.receive({ ...setupMsg('renter'), connectionType: 'reconnect' });
+      expect(secondRelay.session()).toBe(session);
+      expect(session.history).toEqual(history);
+      expect(events).toContainEqual({ event: 'relay_reconnected', callSid: 'CA1' });
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(second.sent).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(second.sent).toEqual([{ type: 'text', token: MAX_LENGTH_GOODBYE, last: true }]);
+      expect(first.sent.some((m) => m.token === MAX_LENGTH_GOODBYE)).toBe(false);
+      expect(closed).toEqual([]);
+      expect(registry.size).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('theReconnectedSocketGetsTheNextReplyAndTheOldOneDoesNot', async () => {
+    vi.useFakeTimers();
+    try {
+      const { base } = lifecycle();
+      const first = new FakeSocket();
+      handleRelaySocket(first, base);
+      first.receive(setupMsg('renter'));
+      first.receive(prompt('hi'));
+      await flush();
+      first.emit('close');
+      const second = new FakeSocket();
+      const relay = handleRelaySocket(second, base);
+      second.receive(setupMsg('renter'));
+      second.receive(prompt('and again'));
+      await flush();
+      expect(first.tokens()).toBe('Hello.');
+      expect(second.tokens()).toBe('Again.');
+      expect(relay.session()?.history.map((m) => ('content' in m ? m.content : ''))).toEqual(['hi', 'Hello.', 'and again', 'Again.']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('closeWithoutAReconnectRunsOnCloseOnceAfterTheGrace', async () => {
+    vi.useFakeTimers();
+    try {
+      const { registry, closed, base } = lifecycle();
+      const socket = new FakeSocket();
+      handleRelaySocket(socket, base);
+      socket.receive(setupMsg('renter'));
+      socket.emit('close');
+      await vi.advanceTimersByTimeAsync(RECONNECT_GRACE_MS - 1);
+      expect(closed).toEqual([]);
+      expect(registry.size).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(closed).toEqual(['CA1']);
+      expect(registry.size).toBe(0);
+      await vi.advanceTimersByTimeAsync(RECONNECT_GRACE_MS * 3);
+      expect(closed).toEqual(['CA1']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aCallStatusEndDuringTheGraceRunsOnCloseOnceAndNotAgainAtExpiry', async () => {
+    vi.useFakeTimers();
+    try {
+      const { registry, closed, base } = lifecycle();
+      const socket = new FakeSocket();
+      handleRelaySocket(socket, base);
+      socket.receive(setupMsg('renter'));
+      socket.emit('close');
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(registry.end('CA1')).toBe(true);
+      expect(closed).toEqual(['CA1']);
+      await vi.advanceTimersByTimeAsync(RECONNECT_GRACE_MS * 3);
+      expect(closed).toEqual(['CA1']);
+      expect(registry.end('CA1')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('endingAnOpenCallStopsItsTimersAndIgnoresLaterMessagesAndTheSocketClose', async () => {
+    vi.useFakeTimers();
+    try {
+      const provider = new CallLog([say('Never.')]);
+      const { registry, events, closed, base } = lifecycle({ maxCallMs: 5000, endDelayMs: 5000 }, provider);
+      const socket = new FakeSocket();
+      const relay = handleRelaySocket(socket, base);
+      socket.receive(setupMsg('renter'));
+      expect(registry.end('CA1')).toBe(true);
+      socket.receive(prompt('hello?'));
+      socket.emit('close');
+      await vi.advanceTimersByTimeAsync(RECONNECT_GRACE_MS * 3);
+      expect(closed).toEqual(['CA1']);
+      expect(provider.seen).toHaveLength(0);
+      expect(socket.sent).toEqual([]);
+      expect(events.some((e) => (e as { event: string }).event === 'call_max_length')).toBe(false);
+      expect(relay.session()?.history).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aLateCloseFromTheReplacedSocketDoesNotStartTheGrace', async () => {
+    vi.useFakeTimers();
+    try {
+      const { registry, closed, base } = lifecycle();
+      const first = new FakeSocket();
+      handleRelaySocket(first, base);
+      first.receive(setupMsg('renter'));
+      const second = new FakeSocket();
+      handleRelaySocket(second, base);
+      second.receive(setupMsg('renter'));
+      first.emit('close');
+      await vi.advanceTimersByTimeAsync(RECONNECT_GRACE_MS * 3);
+      expect(closed).toEqual([]);
+      expect(registry.size).toBe(1);
+      second.receive(prompt('still here'));
+      await flush();
+      expect(second.tokens()).toBe('Hello.');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aSetupAfterTheCallEndedStartsANewSession', async () => {
+    vi.useFakeTimers();
+    try {
+      const { base } = lifecycle();
+      const first = new FakeSocket();
+      const firstRelay = handleRelaySocket(first, base);
+      first.receive(setupMsg('renter'));
+      first.receive(prompt('hi'));
+      await flush();
+      first.emit('close');
+      await vi.advanceTimersByTimeAsync(RECONNECT_GRACE_MS);
+      const second = new FakeSocket();
+      const secondRelay = handleRelaySocket(second, base);
+      second.receive(setupMsg('renter'));
+      expect(secondRelay.session()).not.toBe(firstRelay.session());
+      expect(secondRelay.session()?.history).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aRenterClosingStillAbortsTheRunningTurnAtOnce', async () => {
+    vi.useFakeTimers();
+    try {
+      const wait = waitingFor('search_cars', false);
+      const provider = new CallLog([toolCall('search_cars'), say('Late.')]);
+      const { base } = lifecycle({ toolsFor: () => wait.tools }, provider);
+      const socket = new FakeSocket();
+      handleRelaySocket(socket, base);
+      socket.receive(setupMsg('renter'));
+      socket.receive(prompt('find a car'));
+      await flush();
+      expect(wait.started()).toBe(1);
+      socket.emit('close');
+      wait.release('result');
+      await flush();
+      expect(provider.seen).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('an interrupt only edits the reply of the turn that is running', () => {
+  class SecondTurnWaits implements LlmProvider {
+    readonly name = 'groq' as const;
+    calls = 0;
+    async *stream(_m: ChatMessage[], _t: ToolSpec[], signal: AbortSignal): AsyncIterable<StreamEvent> {
+      if (++this.calls === 1) {
+        yield { type: 'text', delta: 'Hello there' };
+        yield done;
+        return;
+      }
+      await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve()));
+    }
+  }
+
+  it('anEmptyInterruptDuringTheNextTurnsWaitKeepsTheEarlierReply', async () => {
+    const socket = new FakeSocket();
+    const provider = new SecondTurnWaits();
+    const relay = handleRelaySocket(socket, deps(provider));
+    socket.receive(setupMsg('renter'));
+    socket.receive(prompt('hi'));
+    await vi.waitFor(() => expect(socket.sent.at(-1)).toMatchObject({ last: true }));
+    socket.receive(prompt('cars in Osu?'));
+    await vi.waitFor(() => expect(provider.calls).toBe(2));
+    socket.receive({ type: 'interrupt', utteranceUntilInterrupt: '' });
+    expect(relay.session()?.history).toEqual([
+      { role: 'user', content: 'hi' },
+      { role: 'assistant', content: 'Hello there' },
+      { role: 'user', content: 'cars in Osu?' },
+    ]);
+  });
+});
+
+describe('an owner call that hangs up while its answer is being recorded', () => {
+  const ownerSetupMsg = {
+    type: 'setup',
+    callSid: 'CA-own',
+    from: '+15550000000',
+    to: '+233244000001',
+    customParameters: { role: 'owner', bookingId: 'b1' },
+  };
+  const flush = () => vi.advanceTimersByTimeAsync(0);
+
+  function recording() {
+    const result = gate<string>();
+    const seen: { signal: AbortSignal | undefined; started: number } = { signal: undefined, started: 0 };
+    const tools = {
+      record_answer: {
+        spec: { name: 'record_answer', description: 'records', parameters: { type: 'object' } },
+        run: async (_args: Record<string, unknown>, _session: unknown, ctx?: { signal: AbortSignal }) => {
+          seen.started++;
+          seen.signal = ctx?.signal;
+          return result.promise;
+        },
+      },
+    };
+    return { tools, seen, release: result.open };
+  }
+
+  it('letsTheToolFinishAndRecordBeforeTheTurnIsAbortedAndDropsWhatItSaysAfterClose', async () => {
+    vi.useFakeTimers();
+    try {
+      const socket = new FakeSocket();
+      const provider = new CallLog([toolCall('record_answer'), say('Thanks.')]);
+      const answer = recording();
+      const relay = handleRelaySocket(socket, { ...deps(provider), toolsFor: () => answer.tools });
+      socket.receive(ownerSetupMsg);
+      socket.receive(prompt('yes it is free'));
+      await flush();
+      expect(answer.seen.started).toBe(1);
+      socket.emit('close');
+      await vi.advanceTimersByTimeAsync(OWNER_FINISH_MS - 1);
+      expect(answer.seen.signal?.aborted).toBe(false);
+      answer.release('Recorded yes.');
+      await flush();
+      await flush();
+      expect(relay.session()?.history).toContainEqual(
+        expect.objectContaining({ role: 'tool', name: 'record_answer', content: 'Recorded yes.' }),
+      );
+      expect(provider.seen).toHaveLength(2);
+      expect(socket.sent).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('abortsTheTurnAfterOwnerFinishMs', async () => {
+    vi.useFakeTimers();
+    try {
+      const socket = new FakeSocket();
+      const provider = new CallLog([toolCall('record_answer'), say('Thanks.')]);
+      const answer = recording();
+      handleRelaySocket(socket, { ...deps(provider), toolsFor: () => answer.tools });
+      socket.receive(ownerSetupMsg);
+      socket.receive(prompt('yes it is free'));
+      await flush();
+      socket.emit('close');
+      await vi.advanceTimersByTimeAsync(OWNER_FINISH_MS - 1);
+      expect(answer.seen.signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(answer.seen.signal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('honoursOwnerFinishMsFromTheDeps', async () => {
+    vi.useFakeTimers();
+    try {
+      const socket = new FakeSocket();
+      const answer = recording();
+      handleRelaySocket(socket, {
+        ...deps(new CallLog([toolCall('record_answer')])),
+        toolsFor: () => answer.tools,
+        ownerFinishMs: 200,
+      });
+      socket.receive(ownerSetupMsg);
+      socket.receive(prompt('yes it is free'));
+      await flush();
+      socket.emit('close');
+      await vi.advanceTimersByTimeAsync(199);
+      expect(answer.seen.signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(answer.seen.signal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('after the call is ending', () => {
+  it('ignoresPromptsAndKeysAfterTheGoodbyeAndLogsItOnce', async () => {
+    vi.useFakeTimers();
+    try {
+      const socket = new FakeSocket();
+      const events: unknown[] = [];
+      const provider = new CallLog([say('Never.')]);
+      handleRelaySocket(socket, {
+        ...deps(provider, events),
+        endDelayMs: 4000,
+        onDtmf: (_s, _digit, io) => {
+          io.say('Thanks, goodbye.');
+          io.end();
+          return true;
+        },
+      });
+      socket.receive(setupMsg('owner'));
+      socket.receive({ type: 'dtmf', digit: '1' });
+      socket.receive(prompt('hello?'));
+      socket.receive(prompt('are you there?'));
+      socket.receive({ type: 'dtmf', digit: '2' });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(provider.seen).toHaveLength(0);
+      expect(socket.sent).toEqual([{ type: 'text', token: 'Thanks, goodbye.', last: true }]);
+      expect(events.filter((e) => (e as { event: string }).event === 'relay_after_end')).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(socket.sent.at(-1)).toEqual({ type: 'end' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clearsTheEndTimerWhenTheCallIsCleanedUp', async () => {
+    vi.useFakeTimers();
+    try {
+      const registry = new CallRegistry();
+      const socket = new FakeSocket();
+      handleRelaySocket(socket, {
+        ...deps(new ReplayProvider([])),
+        registry,
+        endDelayMs: 5000,
+        onDtmf: (_s, _digit, io) => {
+          io.end();
+          return true;
+        },
+      });
+      socket.receive(setupMsg('owner'));
+      socket.receive({ type: 'dtmf', digit: '1' });
+      expect(registry.end('CA1')).toBe(true);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(socket.sent).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

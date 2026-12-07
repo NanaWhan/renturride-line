@@ -1,15 +1,17 @@
+import { EventEmitter } from 'node:events';
 import twilio from 'twilio';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { OwnerAnswerBody } from '../src/backend/client.js';
 import { Coordinator } from '../src/coordinator.js';
-import { ReplayProvider } from '../src/llm/replay.js';
+import { CallRegistry, handleRelaySocket, type RelayDeps } from '../src/relay.js';
 import { buildServer } from '../src/server.js';
 import { testConfig } from './helpers.js';
+import { ReplayProvider } from './llm/fakes.js';
 
 const cfg = testConfig();
 
-async function setup() {
+async function setup(overrides: Partial<RelayDeps> = {}) {
   const answers: OwnerAnswerBody[] = [];
   const links: string[] = [];
   const coordinator = new Coordinator({
@@ -42,7 +44,7 @@ async function setup() {
     60000,
   );
   await new Promise((r) => setTimeout(r, 0));
-  const app = await buildServer(cfg, { provider: new ReplayProvider([]), coordinator });
+  const app = await buildServer(cfg, { provider: new ReplayProvider([]), coordinator, ...overrides });
   return { app, coordinator, answers, links, renterAnswer };
 }
 
@@ -54,6 +56,21 @@ function signedPost(app: FastifyInstance, path: string, body: Record<string, str
     headers: { ...(sign ? { 'x-twilio-signature': sig } : {}), 'content-type': 'application/x-www-form-urlencoded' },
     payload: new URLSearchParams(body).toString(),
   });
+}
+
+function renterRelayCall(registry: CallRegistry, onClose?: RelayDeps['onClose']) {
+  const socket = Object.assign(new EventEmitter(), { send: () => undefined, close: () => undefined });
+  handleRelaySocket(socket, {
+    provider: new ReplayProvider([]),
+    toolsFor: () => ({}),
+    systemFor: () => 'SYSTEM',
+    logTurn: () => undefined,
+    logEvent: () => undefined,
+    registry,
+    ...(onClose ? { onClose } : {}),
+  });
+  socket.emit('message', Buffer.from(JSON.stringify({ type: 'setup', callSid: 'CA-renter', customParameters: { role: 'renter' } })));
+  return socket;
 }
 
 let open: FastifyInstance | undefined;
@@ -102,12 +119,67 @@ describe('owner routes', () => {
   });
 
   it('ownerCompletedAfterYesChangesNothing', async () => {
-    const { app, coordinator, answers, renterAnswer } = await setup();
+    const { app, coordinator, answers, renterAnswer } = await setup({ ownerFinishMs: 20 });
     open = app;
     await coordinator.resolve('b1', { outcome: 'yes' });
     await signedPost(app, '/call-status', { CallSid: 'CA-owner-1', CallStatus: 'completed' });
     await expect(renterAnswer).resolves.toEqual({ outcome: 'yes' });
+    await new Promise((r) => setTimeout(r, 80));
     expect(answers.map((a) => a.outcome)).toEqual(['yes']);
+  });
+
+  it('ownerCompletedWaitsBeforeRecordingNoAnswerSoAFinishingTurnCanRecordFirst', async () => {
+    const { app, coordinator, answers, renterAnswer } = await setup({ ownerFinishMs: 60 });
+    open = app;
+    const res = await signedPost(app, '/call-status', { CallSid: 'CA-owner-1', CallStatus: 'completed' });
+    expect(res.statusCode).toBe(204);
+    expect(answers).toEqual([]);
+    await coordinator.resolve('b1', { outcome: 'yes' });
+    await expect(renterAnswer).resolves.toEqual({ outcome: 'yes' });
+    await new Promise((r) => setTimeout(r, 120));
+    expect(answers.map((a) => a.outcome)).toEqual(['yes']);
+  });
+
+  it('ownerCompletedWithNoAnswerRecordedGivesNoAnswerAfterTheWait', async () => {
+    const { app, answers, renterAnswer } = await setup({ ownerFinishMs: 40 });
+    open = app;
+    await signedPost(app, '/call-status', { CallSid: 'CA-owner-1', CallStatus: 'completed' });
+    expect(answers).toEqual([]);
+    await expect(renterAnswer).resolves.toEqual({ outcome: 'no_answer' });
+    expect(answers).toEqual([{ outcome: 'no_answer', channel: 'call' }]);
+  });
+
+  it('ownerCompletedWaitDoesNotOutliveTheServer', async () => {
+    const { app, answers } = await setup({ ownerFinishMs: 40 });
+    await signedPost(app, '/call-status', { CallSid: 'CA-owner-1', CallStatus: 'completed' });
+    await app.close();
+    await new Promise((r) => setTimeout(r, 120));
+    expect(answers).toEqual([]);
+  });
+
+  it('renterCompletedEndsTheRelayCallRightAway', async () => {
+    const registry = new CallRegistry();
+    const closed: string[] = [];
+    const { app } = await setup({ registry });
+    open = app;
+    const socket = renterRelayCall(registry, (s) => void closed.push(s.callSid));
+    expect(registry.size).toBe(1);
+    await signedPost(app, '/call-status', { CallSid: 'CA-renter', CallStatus: 'completed' });
+    expect(closed).toEqual(['CA-renter']);
+    expect(registry.size).toBe(0);
+    socket.emit('close');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(closed).toEqual(['CA-renter']);
+  });
+
+  it('renterStatusOtherThanCompletedKeepsTheRelayCall', async () => {
+    const registry = new CallRegistry();
+    const { app } = await setup({ registry });
+    open = app;
+    renterRelayCall(registry);
+    await signedPost(app, '/call-status', { CallSid: 'CA-renter', CallStatus: 'in-progress' });
+    expect(registry.size).toBe(1);
+    registry.end('CA-renter');
   });
 
   it('renterCompletedMarksHangupSoAYesStillTexts', async () => {

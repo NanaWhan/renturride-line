@@ -24,10 +24,6 @@ export default tseslint.config(
     },
   },
   {
-    files: ['src/llm/replay.ts'],
-    rules: { '@typescript-eslint/require-await': 'off' },
-  },
-  {
     files: ['test/**/*.ts'],
     rules: {
       '@typescript-eslint/no-non-null-assertion': 'off',

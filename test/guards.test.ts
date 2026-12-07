@@ -1,9 +1,9 @@
 import twilio from 'twilio';
 import { describe, expect, it } from 'vitest';
 import { CallRateLimiter, TOO_MANY_CALLS } from '../src/guards.js';
-import { ReplayProvider } from '../src/llm/replay.js';
 import { buildServer } from '../src/server.js';
 import { testConfig } from './helpers.js';
+import { ReplayProvider } from './llm/fakes.js';
 
 const HOUR = 60 * 60 * 1000;
 

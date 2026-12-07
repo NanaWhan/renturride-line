@@ -13,7 +13,7 @@ import { FallbackProvider } from './llm/fallback.js';
 import { GeminiProvider } from './llm/gemini.js';
 import { GroqProvider } from './llm/groq.js';
 import { logTurn } from './metrics.js';
-import { handleRelaySocket, type RelayDeps } from './relay.js';
+import { CallRegistry, handleRelaySocket, OWNER_FINISH_MS, type RelayDeps } from './relay.js';
 import { ownerGreeting, ownerKeyHandler, ownerTools } from './tools/owner.js';
 import { renterTools } from './tools/renter.js';
 import { ownerCallPlacer, renterCallbackPlacer } from './twilio/calls.js';
@@ -102,7 +102,13 @@ export async function buildServer(
     waker,
     ...relayOverrides
   } = overrides;
-  const deps: RelayDeps = { ...defaultDeps(cfg, coordinator), ...relayOverrides };
+  const registry = relayOverrides.registry ?? new CallRegistry();
+  const deps: RelayDeps = { ...defaultDeps(cfg, coordinator), ...relayOverrides, registry };
+  const pendingOwnerResolves = new Set<NodeJS.Timeout>();
+  app.addHook('onClose', () => {
+    for (const timer of pendingOwnerResolves) clearTimeout(timer);
+    pendingOwnerResolves.clear();
+  });
   const backendWaker = waker ?? BackendWaker.fromConfig(cfg, (entry) => deps.logEvent(entry));
   const demoHtml = readFileSync(new URL('demo.html', PUBLIC_DIR), 'utf8');
   const demoScript = readFileSync(new URL('demo.js', PUBLIC_DIR), 'utf8');
@@ -179,9 +185,18 @@ export async function buildServer(
     const status = params.CallStatus ?? '';
     const bookingId = coordinator.bookingForOwnerCall(callSid);
     if (bookingId) {
-      if (OWNER_GONE_STATUSES.has(status)) await coordinator.resolve(bookingId, { outcome: 'no_answer' });
+      if (status === 'completed') {
+        const timer = setTimeout(() => {
+          pendingOwnerResolves.delete(timer);
+          void coordinator.resolve(bookingId, { outcome: 'no_answer' });
+        }, deps.ownerFinishMs ?? OWNER_FINISH_MS);
+        pendingOwnerResolves.add(timer);
+      } else if (OWNER_GONE_STATUSES.has(status)) {
+        await coordinator.resolve(bookingId, { outcome: 'no_answer' });
+      }
     } else if (status === 'completed') {
       coordinator.onRenterHangup(callSid);
+      registry.end(callSid);
     }
     deps.logEvent({ event: 'call_status', callSid, status, owner: bookingId !== undefined });
     return reply.code(204).send();

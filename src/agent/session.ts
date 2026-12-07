@@ -1,13 +1,22 @@
 import type { ChatMessage } from '../llm/types.js';
+import { FILLER, STILL_WORKING } from './runner.js';
 
 export type CallRole = 'renter' | 'owner';
 
+export interface AssistantText {
+  role: 'assistant';
+  content: string;
+}
+
 const KEPT_USER_TURNS = 6;
+
+export const HOLD_ON = "I'm still waiting for the owner, I'll be right with you. ";
 
 export class CallSession {
   history: ChatMessage[] = [];
   facts: Record<string, string> = {};
   turn = 0;
+  currentReply: { turn: number; message: AssistantText } | undefined;
   endRequested = false;
   toolHoldingTurn = false;
   queuedPrompt: string | undefined;
@@ -22,6 +31,7 @@ export class CallSession {
     this.abort();
     this.controller = new AbortController();
     this.turn++;
+    this.currentReply = undefined;
     return this.controller.signal;
   }
 
@@ -34,7 +44,8 @@ export class CallSession {
     const messages: ChatMessage[] = [{ role: 'system', content: system }];
     const facts = Object.entries(this.facts);
     if (facts.length > 0) {
-      messages.push({ role: 'system', content: `Known so far: ${facts.map(([k, v]) => `${k}: ${v}`).join('; ')}.` });
+      const known = facts.map(([k, v]) => `${k}: ${k === 'callerPhone' ? 'known' : v}`);
+      messages.push({ role: 'system', content: `Known so far: ${known.join('; ')}.` });
     }
     const userIndexes = this.history.flatMap((m, i) => (m.role === 'user' ? [i] : []));
     const start = userIndexes.length > KEPT_USER_TURNS ? (userIndexes[userIndexes.length - KEPT_USER_TURNS] ?? 0) : 0;
@@ -66,17 +77,39 @@ function withoutDanglingToolCalls(history: ChatMessage[]): ChatMessage[] {
   return kept;
 }
 
-export function applyInterrupt(session: CallSession, utteranceUntilInterrupt: string): void {
-  for (let i = session.history.length - 1; i >= 0; i--) {
-    const message = session.history[i];
-    if (message?.role !== 'assistant' || !('content' in message)) continue;
-    if (utteranceUntilInterrupt.trim() === '') {
-      session.history.splice(i, 1);
-    } else {
-      const at = message.content.indexOf(utteranceUntilInterrupt);
-      if (at >= 0) message.content = message.content.slice(0, at + utteranceUntilInterrupt.length);
+const SPOKEN_LEAD_INS = [FILLER, STILL_WORKING, HOLD_ON].map((line) => line.trim());
+
+function withoutLeadIns(utterance: string): string {
+  let rest = utterance.trim();
+  for (let stripped = true; stripped;) {
+    stripped = false;
+    for (const lead of SPOKEN_LEAD_INS) {
+      if (rest.startsWith(lead)) {
+        rest = rest.slice(lead.length).trimStart();
+        stripped = true;
+      }
     }
-    break;
+  }
+  return rest;
+}
+
+function heardPart(content: string, utterance: string): string {
+  if (utterance.trim() === '') return '';
+  if (content.includes(utterance)) return utterance;
+  return withoutLeadIns(utterance);
+}
+
+export function applyInterrupt(session: CallSession, utteranceUntilInterrupt: string): void {
+  const reply = session.currentReply?.turn === session.turn ? session.currentReply : undefined;
+  const index = reply ? session.history.indexOf(reply.message) : -1;
+  if (reply && index >= 0) {
+    const heard = heardPart(reply.message.content, utteranceUntilInterrupt);
+    if (heard === '') {
+      session.history.splice(index, 1);
+    } else {
+      const at = reply.message.content.indexOf(heard);
+      if (at >= 0) reply.message.content = reply.message.content.slice(0, at + heard.length);
+    }
   }
   session.abort();
 }

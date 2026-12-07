@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ReplayProvider } from '../../src/llm/replay.js';
-import { collect, collectUntilError, done } from './fakes.js';
+import { collect, collectUntilError, done, ReplayProvider } from './fakes.js';
 
 const signal = new AbortController().signal;
 

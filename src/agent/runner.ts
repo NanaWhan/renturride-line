@@ -107,7 +107,10 @@ export async function runTurn(
       for await (const event of provider.stream(session.trimmedMessages(options.system), specs, signal)) {
         if (signal.aborted) return;
         if (event.type === 'text') {
-          if (assistant.content === '') session.history.push(assistant);
+          if (assistant.content === '') {
+            session.history.push(assistant);
+            session.currentReply = { turn: session.turn, message: assistant };
+          }
           assistant.content += event.delta;
           firstTokenAt ??= Date.now();
           const spoken = forSpeech(event.delta);

@@ -4,9 +4,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { Result } from '../src/backend/client.js';
 import { Coordinator } from '../src/coordinator.js';
-import { ReplayProvider } from '../src/llm/replay.js';
 import { buildServer } from '../src/server.js';
 import { testConfig } from './helpers.js';
+import { ReplayProvider } from './llm/fakes.js';
 
 const cfg = testConfig();
 
