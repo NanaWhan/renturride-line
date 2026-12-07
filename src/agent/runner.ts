@@ -1,4 +1,4 @@
-import { QuotaExhaustedError, type LlmProvider, type ToolCall, type ToolSpec } from '../llm/types.js';
+import { QuotaExhaustedError, type LlmProvider, type ProviderName, type ToolCall, type ToolSpec } from '../llm/types.js';
 import { logTurn, type TurnLog } from '../metrics.js';
 import type { CallSession } from './session.js';
 
@@ -61,6 +61,7 @@ export async function runTurn(
     },
     signal,
   };
+  let answeredBy: ProviderName = provider.name;
   const filler = setTimeout(() => {
     if (!sentAny && !signal.aborted) speak(FILLER);
   }, options.fillerMs ?? 1500);
@@ -78,6 +79,8 @@ export async function runTurn(
           speak(event.delta);
         } else if (event.type === 'tool_calls') {
           calls = event.calls;
+        } else if (event.type === 'switched') {
+          answeredBy = event.to;
         } else {
           inputTokens += event.usage.inputTokens;
           outputTokens += event.usage.outputTokens;
@@ -114,7 +117,7 @@ export async function runTurn(
       callSid: session.callSid,
       role: session.role,
       turn: session.turn,
-      provider: provider.name,
+      provider: answeredBy,
       msToFirstToken: firstTokenAt === null ? null : firstTokenAt - startedAt,
       inputTokens,
       outputTokens,

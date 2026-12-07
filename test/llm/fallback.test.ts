@@ -23,7 +23,8 @@ describe('FallbackProvider', () => {
   it('fallsBackOn429', async () => {
     const { provider, secondary, logs } = setup([{ type: 'throw', error: httpError(429) }]);
     const events = await collect(run(provider));
-    expect(events[0]).toEqual({ type: 'text', delta: 'from gemini' });
+    expect(events[0]).toEqual({ type: 'switched', to: 'gemini' });
+    expect(events[1]).toEqual({ type: 'text', delta: 'from gemini' });
     expect(secondary.calls).toBe(1);
     expect(logs).toEqual([{ event: 'llm_fallback', from: 'groq', to: 'gemini', reason: 'rate_limited' }]);
   });
@@ -31,7 +32,7 @@ describe('FallbackProvider', () => {
   it('fallsBackOn5xx', async () => {
     const { provider, logs } = setup([{ type: 'throw', error: httpError(503) }]);
     const events = await collect(run(provider));
-    expect(events[0]).toEqual({ type: 'text', delta: 'from gemini' });
+    expect(events[1]).toEqual({ type: 'text', delta: 'from gemini' });
     expect(logs).toEqual([{ event: 'llm_fallback', from: 'groq', to: 'gemini', reason: 'server_error' }]);
   });
 
@@ -44,7 +45,7 @@ describe('FallbackProvider', () => {
   it('fallsBackOnSlowFirstToken', async () => {
     const { provider, primary, logs } = setup([{ type: 'wait', ms: 300 }, { type: 'text', delta: 'late groq' }, done]);
     const events = await collect(run(provider));
-    expect(events.map((e) => (e.type === 'text' ? e.delta : e.type))).toEqual(['from gemini', 'done']);
+    expect(events.map((e) => (e.type === 'text' ? e.delta : e.type))).toEqual(['switched', 'from gemini', 'done']);
     expect(primary.lastSignal?.aborted).toBe(true);
     expect(logs).toEqual([{ event: 'llm_fallback', from: 'groq', to: 'gemini', reason: 'timeout' }]);
   });

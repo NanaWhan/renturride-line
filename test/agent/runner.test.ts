@@ -138,6 +138,21 @@ describe('runTurn', () => {
     ]);
   });
 
+  it('logsTheProviderThatActuallyAnswered', async () => {
+    const t = setup();
+    const provider = new ScriptedProvider('groq', [{ type: 'switched', to: 'gemini' }, { type: 'text', delta: 'Hi' }, { type: 'done', usage: { inputTokens: 5, outputTokens: 1 } }]);
+    await runTurn(t.session, provider, t.tools, t.send, t.opts);
+    expect(t.text()).toBe('Hi');
+    expect(t.logs[0]).toMatchObject({ provider: 'gemini', inputTokens: 5 });
+  });
+
+  it('logsTheFallbackProviderWhenItFails', async () => {
+    const t = setup();
+    const provider = new ScriptedProvider('groq', [{ type: 'switched', to: 'gemini' }, { type: 'throw', error: new Error('gemini 400') }]);
+    await runTurn(t.session, provider, t.tools, t.send, t.opts);
+    expect(t.logs[0]).toMatchObject({ provider: 'gemini', error: 'gemini 400' });
+  });
+
   it('abortedTurnStopsSending', async () => {
     vi.useFakeTimers();
     const t = setup();

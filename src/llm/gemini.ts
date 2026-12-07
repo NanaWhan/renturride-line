@@ -9,18 +9,28 @@ export interface GenAiClient {
 export function toGeminiContents(messages: ChatMessage[]): { system: string | undefined; contents: Content[] } {
   const system: string[] = [];
   const contents: Content[] = [];
+  const foreignCalls = new Set<string>();
   for (const m of messages) {
     if (m.role === 'system') {
       system.push(m.content);
+    } else if (m.role === 'tool' && foreignCalls.has(m.toolCallId)) {
+      contents.push({ role: 'user', parts: [{ text: `(${m.name} returned: ${m.content})` }] });
     } else if (m.role === 'tool') {
       const part = { functionResponse: { id: m.toolCallId, name: m.name, response: { result: m.content } } };
       const previous = contents.at(-1);
       if (previous?.role === 'user' && previous.parts?.every((p) => p.functionResponse)) previous.parts.push(part);
       else contents.push({ role: 'user', parts: [part] });
+    } else if ('toolCalls' in m && !m.toolCalls.some((c) => c.signature)) {
+      for (const c of m.toolCalls) foreignCalls.add(c.id);
+      const text = m.toolCalls.map((c) => `(I called ${c.name} with ${JSON.stringify(c.args)}.)`).join(' ');
+      contents.push({ role: 'model', parts: [{ text }] });
     } else if ('toolCalls' in m) {
       contents.push({
         role: 'model',
-        parts: m.toolCalls.map((c) => ({ functionCall: { id: c.id, name: c.name, args: c.args } })),
+        parts: m.toolCalls.map((c) => ({
+          functionCall: { id: c.id, name: c.name, args: c.args },
+          ...(c.signature ? { thoughtSignature: c.signature } : {}),
+        })),
       });
     } else {
       contents.push({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] });
@@ -80,7 +90,12 @@ export class GeminiProvider implements LlmProvider {
         if (part.functionCall) {
           const name = part.functionCall.name;
           if (!name) throw new Error('Gemini returned a function call with no name');
-          calls.push({ id: part.functionCall.id ?? `gemini_call_${calls.length}`, name, args: part.functionCall.args ?? {} });
+          calls.push({
+            id: part.functionCall.id ?? `gemini_call_${calls.length}`,
+            name,
+            args: part.functionCall.args ?? {},
+            ...(part.thoughtSignature ? { signature: part.thoughtSignature } : {}),
+          });
         }
       }
     }

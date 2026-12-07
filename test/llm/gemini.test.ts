@@ -53,7 +53,7 @@ describe('GeminiProvider', () => {
     const messages: ChatMessage[] = [
       { role: 'system', content: 'You are an AI assistant.' },
       { role: 'user', content: 'Car in Osu' },
-      { role: 'assistant', toolCalls: [{ id: 'fc-1', name: 'search_cars', args: { area: 'Osu' } }] },
+      { role: 'assistant', toolCalls: [{ id: 'fc-1', name: 'search_cars', args: { area: 'Osu' }, signature: 'sig-1' }] },
       { role: 'tool', toolCallId: 'fc-1', name: 'search_cars', content: '[]' },
       { role: 'assistant', content: 'No cars there.' },
     ];
@@ -62,7 +62,7 @@ describe('GeminiProvider', () => {
       model: 'flash-lite',
       contents: [
         { role: 'user', parts: [{ text: 'Car in Osu' }] },
-        { role: 'model', parts: [{ functionCall: { id: 'fc-1', name: 'search_cars', args: { area: 'Osu' } } }] },
+        { role: 'model', parts: [{ functionCall: { id: 'fc-1', name: 'search_cars', args: { area: 'Osu' } }, thoughtSignature: 'sig-1' }] },
         { role: 'user', parts: [{ functionResponse: { id: 'fc-1', name: 'search_cars', response: { result: '[]' } } }] },
         { role: 'model', parts: [{ text: 'No cars there.' }] },
       ],
@@ -80,5 +80,64 @@ describe('GeminiProvider', () => {
     const config = requests[0]?.config as Record<string, unknown>;
     expect(config).not.toHaveProperty('tools');
     expect(config).not.toHaveProperty('systemInstruction');
+  });
+
+  it('keepsTheThoughtSignatureOfAFunctionCall', async () => {
+    const { client } = fakeClient([
+      { candidates: [{ content: { parts: [{ functionCall: { id: 'fc-2', name: 'search_cars', args: {} }, thoughtSignature: 'c2lnLTI=' }] } }] },
+    ]);
+    const events = await collect(new GeminiProvider(client, 'm').stream([], [searchTool], new AbortController().signal));
+    expect(events[0]).toEqual({ type: 'tool_calls', calls: [{ id: 'fc-2', name: 'search_cars', args: {}, signature: 'c2lnLTI=' }] });
+  });
+
+  it('sendsParallelCallsBackAsFunctionCallsWhenGeminiMadeThem', async () => {
+    const { client, requests } = fakeClient([]);
+    const messages: ChatMessage[] = [
+      { role: 'user', content: 'Two areas' },
+      {
+        role: 'assistant',
+        toolCalls: [
+          { id: 'a', name: 'search_cars', args: { area: 'Osu' }, signature: 'sig-a' },
+          { id: 'b', name: 'search_cars', args: { area: 'Tema' } },
+        ],
+      },
+      { role: 'tool', toolCallId: 'a', name: 'search_cars', content: '[]' },
+      { role: 'tool', toolCallId: 'b', name: 'search_cars', content: '[]' },
+    ];
+    await collect(new GeminiProvider(client, 'm').stream(messages, [searchTool], new AbortController().signal));
+    expect((requests[0] as { contents: unknown[] }).contents).toEqual([
+      { role: 'user', parts: [{ text: 'Two areas' }] },
+      {
+        role: 'model',
+        parts: [
+          { functionCall: { id: 'a', name: 'search_cars', args: { area: 'Osu' } }, thoughtSignature: 'sig-a' },
+          { functionCall: { id: 'b', name: 'search_cars', args: { area: 'Tema' } } },
+        ],
+      },
+      {
+        role: 'user',
+        parts: [
+          { functionResponse: { id: 'a', name: 'search_cars', response: { result: '[]' } } },
+          { functionResponse: { id: 'b', name: 'search_cars', response: { result: '[]' } } },
+        ],
+      },
+    ]);
+  });
+
+  it('turnsToolCallsMadeByAnotherModelIntoPlainText', async () => {
+    const { client, requests } = fakeClient([]);
+    const messages: ChatMessage[] = [
+      { role: 'user', content: 'Car in Osu' },
+      { role: 'assistant', toolCalls: [{ id: 'call_groq', name: 'search_cars', args: { area: 'Osu' } }] },
+      { role: 'tool', toolCallId: 'call_groq', name: 'search_cars', content: '[{"name":"Honda Civic"}]' },
+      { role: 'user', content: 'Hold the Civic' },
+    ];
+    await collect(new GeminiProvider(client, 'm').stream(messages, [searchTool], new AbortController().signal));
+    expect((requests[0] as { contents: unknown[] }).contents).toEqual([
+      { role: 'user', parts: [{ text: 'Car in Osu' }] },
+      { role: 'model', parts: [{ text: '(I called search_cars with {"area":"Osu"}.)' }] },
+      { role: 'user', parts: [{ text: '(search_cars returned: [{"name":"Honda Civic"}])' }] },
+      { role: 'user', parts: [{ text: 'Hold the Civic' }] },
+    ]);
   });
 });

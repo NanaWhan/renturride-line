@@ -54,6 +54,7 @@ export class FallbackProvider implements LlmProvider {
         const reason = fallbackReason(error);
         if (reason === null) throw error;
         this.log({ event: 'llm_fallback', from: this.primary.name, to: this.secondary.name, reason });
+        yield { type: 'switched', to: this.secondary.name };
         yield* this.fromSecondary(messages, tools, signal, reason);
         return;
       }

@@ -1,4 +1,4 @@
-export type ToolCall = { id: string; name: string; args: Record<string, unknown> };
+export type ToolCall = { id: string; name: string; args: Record<string, unknown>; signature?: string };
 
 export type ChatMessage =
   | { role: 'system' | 'user' | 'assistant'; content: string }
@@ -10,7 +10,8 @@ export type ToolSpec = { name: string; description: string; parameters: object }
 export type StreamEvent =
   | { type: 'text'; delta: string }
   | { type: 'tool_calls'; calls: ToolCall[] }
-  | { type: 'done'; usage: { inputTokens: number; outputTokens: number } };
+  | { type: 'done'; usage: { inputTokens: number; outputTokens: number } }
+  | { type: 'switched'; to: ProviderName };
 
 export type ProviderName = 'groq' | 'gemini' | 'replay';
 
