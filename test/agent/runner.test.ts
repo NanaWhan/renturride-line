@@ -138,6 +138,13 @@ describe('runTurn', () => {
     ]);
   });
 
+  it('stripsMarkdownSymbolsBeforeSpeaking', async () => {
+    const t = setup();
+    const provider = new ScriptedProvider('groq', [{ type: 'text', delta: '**Option one:** ' }, { type: 'text', delta: 'Corolla `450` #1 • Kofi_Mensah' }, done]);
+    await runTurn(t.session, provider, t.tools, t.send, t.opts);
+    expect(t.text()).toBe('Option one: Corolla 450 1  Kofi Mensah');
+  });
+
   it('logsTheProviderThatActuallyAnswered', async () => {
     const t = setup();
     const provider = new ScriptedProvider('groq', [{ type: 'switched', to: 'gemini' }, { type: 'text', delta: 'Hi' }, { type: 'done', usage: { inputTokens: 5, outputTokens: 1 } }]);

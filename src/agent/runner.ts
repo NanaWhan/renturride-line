@@ -1,5 +1,6 @@
 import { QuotaExhaustedError, type LlmProvider, type ProviderName, type ToolCall, type ToolSpec } from '../llm/types.js';
 import { logTurn, type TurnLog } from '../metrics.js';
+import { forSpeech } from '../speech.js';
 import type { CallSession } from './session.js';
 
 export type { TurnLog } from '../metrics.js';
@@ -76,7 +77,8 @@ export async function runTurn(
           if (assistant.content === '') session.history.push(assistant);
           assistant.content += event.delta;
           firstTokenAt ??= Date.now();
-          speak(event.delta);
+          const spoken = forSpeech(event.delta);
+          if (spoken !== '') speak(spoken);
         } else if (event.type === 'tool_calls') {
           calls = event.calls;
         } else if (event.type === 'switched') {

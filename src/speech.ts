@@ -9,3 +9,7 @@ export function spokenDateTime(value: string | Date, withYear = false): string {
   const time = `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
   return withYear ? `${date} ${d.getUTCFullYear()}, ${time}` : `${date} ${time}`;
 }
+
+export function forSpeech(text: string): string {
+  return text.replace(/[*#`•]/g, '').replace(/_/g, ' ');
+}

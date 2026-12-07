@@ -24,6 +24,24 @@ describe('systemPromptFor', () => {
     expect(prompt).toMatch(/busyUntil/);
   });
 
+  it('renterPromptAsksForPlainSpeechOnly', () => {
+    const prompt = systemPromptFor('renter', now);
+    expect(prompt).toMatch(/spoken aloud/i);
+    expect(prompt).toMatch(/no markdown/i);
+  });
+
+  it('renterPromptForbidsOfferingWhatToolsCannotDo', () => {
+    expect(systemPromptFor('renter', now)).toMatch(/only offer what your tools can do/i);
+  });
+
+  it('renterPromptSearchesBeforeAskingOptionalWishes', () => {
+    expect(systemPromptFor('renter', now)).toMatch(/call search_cars before asking about budget or gearbox/i);
+  });
+
+  it('ownerPromptAsksForPlainSpeechOnly', () => {
+    expect(systemPromptFor('owner', now)).toMatch(/no markdown/i);
+  });
+
   it('renterPromptSaysToConfirmWithOwnerAfterHold', () => {
     expect(systemPromptFor('renter', now)).toMatch(/confirm_with_owner/);
   });
