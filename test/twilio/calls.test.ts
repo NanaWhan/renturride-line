@@ -1,0 +1,45 @@
+import { describe, expect, it } from 'vitest';
+import { ownerCallPlacer, type CreateCall } from '../../src/twilio/calls.js';
+import { testConfig } from '../helpers.js';
+
+function fakeCreate() {
+  const made: Parameters<CreateCall>[0][] = [];
+  const create: CreateCall = async (params) => {
+    made.push(params);
+    return { sid: 'CA-owner-1' };
+  };
+  return { made, create };
+}
+
+describe('ownerCallPlacer', () => {
+  it('dialsTheOwnerWithOwnerTwimlAndStatusCallback', async () => {
+    const { made, create } = fakeCreate();
+    const sid = await ownerCallPlacer(testConfig(), create)('+233244000001', 'b 1');
+    expect(sid).toBe('CA-owner-1');
+    expect(made).toEqual([{
+      to: '+233244000001',
+      from: '+15550000000',
+      url: 'https://voice.example.test/voice/owner?bookingId=b%201',
+      method: 'POST',
+      statusCallback: 'https://voice.example.test/call-status',
+      statusCallbackMethod: 'POST',
+      statusCallbackEvent: ['completed'],
+      timeout: 25,
+    }]);
+  });
+
+  it('dialsTheBrowserOwnerPhone', async () => {
+    const { made, create } = fakeCreate();
+    await ownerCallPlacer(testConfig(), create)('client:owner-demo', 'b1');
+    expect(made[0]?.to).toBe('client:owner-demo');
+  });
+
+  it('refusesAnythingElse', async () => {
+    const { made, create } = fakeCreate();
+    const place = ownerCallPlacer(testConfig(), create);
+    await expect(place('simulated', 'b1')).rejects.toThrow(/not a callable owner target/);
+    await expect(place('0244000001', 'b1')).rejects.toThrow(/not a callable owner target/);
+    await expect(place('sip:x@y', 'b1')).rejects.toThrow(/not a callable owner target/);
+    expect(made).toEqual([]);
+  });
+});

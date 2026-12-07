@@ -15,4 +15,17 @@ describe('systemPromptFor', () => {
   it('ownerPromptDisclosesAi', () => {
     expect(systemPromptFor('owner', now)).toContain('AI assistant');
   });
+
+  it('ownerPromptExplainsRecordingAndRepeatOnce', () => {
+    const prompt = systemPromptFor('owner', now);
+    expect(prompt).toContain('record_owner_answer');
+    expect(prompt).toMatch(/ask once more/i);
+    expect(prompt).toMatch(/no_answer/);
+    expect(prompt).toMatch(/busyUntil/);
+  });
+
+  it('renterPromptSaysToConfirmWithOwnerAfterHold', () => {
+    expect(systemPromptFor('renter', now)).toMatch(/confirm_with_owner/);
+  });
 });
+

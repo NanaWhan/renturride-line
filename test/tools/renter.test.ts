@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { OwnerRequest, OwnerResult } from '../../src/coordinator.js';
 import type { RenterBackend } from '../../src/tools/renter.js';
 import { markOwnerYes, renterTools } from '../../src/tools/renter.js';
 import { CallSession } from '../../src/agent/session.js';
@@ -148,3 +149,115 @@ describe('renter tools', () => {
     expect(await renterTools(backend).get_booking_status!.run({}, session())).toBe('No bookings found for this phone number.');
   });
 });
+
+function fakeOwner(result: OwnerResult | (() => Promise<OwnerResult>)) {
+  const requests: { req: OwnerRequest; timeoutMs: number | undefined }[] = [];
+  return {
+    requests,
+    owner: {
+      coordinator: {
+        requestOwnerAnswer: (req: OwnerRequest, timeoutMs?: number) => {
+          requests.push({ req, timeoutMs });
+          return typeof result === 'function' ? result() : Promise.resolve(result);
+        },
+      },
+      targetFor: (s: CallSession) => s.facts.ownerTarget ?? 'simulated',
+    },
+  };
+}
+
+async function held(owner: ReturnType<typeof fakeOwner>['owner'], backend = fakeBackend().backend) {
+  const tools = renterTools(backend, owner);
+  const s = session();
+  await tools.search_cars!.run(searchArgs, s);
+  await tools.create_hold!.run({ option: 1, customerName: 'Ama Mensah', pickupArea: 'Osu' }, s);
+  return { tools, s };
+}
+
+function ctx() {
+  const said: string[] = [];
+  const controller = new AbortController();
+  return { said, controller, ctx: { say: (t: string) => void said.push(t), signal: controller.signal } };
+}
+
+describe('confirm_with_owner', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('offeredOnlyWithACoordinator', () => {
+    expect(Object.keys(renterTools(fakeBackend().backend, fakeOwner({ outcome: 'yes' }).owner))).toContain('confirm_with_owner');
+    expect(Object.keys(renterTools(fakeBackend().backend))).not.toContain('confirm_with_owner');
+  });
+
+  it('asksTheCoordinatorAboutTheHeldCar', async () => {
+    const f = fakeOwner({ outcome: 'yes' });
+    const { tools, s } = await held(f.owner);
+    s.facts.ownerTarget = 'client:owner-demo';
+    await tools.confirm_with_owner!.run({}, s, ctx().ctx);
+    expect(f.requests).toEqual([{
+      req: { bookingId: 'b1', renterCallSid: 'CA1', ownerTarget: 'client:owner-demo', car: 'Toyota Corolla 2019', start: searchArgs.start, end: searchArgs.end, area: 'Osu' },
+      timeoutMs: undefined,
+    }]);
+  });
+
+  it('yesMarksOwnerYesSoTheLinkCanBeSent', async () => {
+    const backendFake = fakeBackend();
+    const { tools, s } = await held(fakeOwner({ outcome: 'yes' }).owner, backendFake.backend);
+    const text = await tools.confirm_with_owner!.run({}, s, ctx().ctx);
+    expect(text).toBe('The owner confirmed the Toyota Corolla 2019 is free. Now call send_payment_link.');
+    expect(await tools.send_payment_link!.run({}, s)).toBe('Payment link sent by text message to the caller.');
+  });
+
+  it('noSaysWhenFreeAgain', async () => {
+    const { tools, s } = await held(fakeOwner({ outcome: 'no', busyUntil: '2026-12-20T00:00:00Z' }).owner);
+    expect(await tools.confirm_with_owner!.run({}, s, ctx().ctx)).toBe(
+      'The owner said the Toyota Corolla 2019 is not free. It is busy until Sunday 20 December 00:00. Offer another option from the search.',
+    );
+    expect(await tools.send_payment_link!.run({}, s)).toBe('Not sent: the owner has not confirmed the car yet.');
+  });
+
+  it('noAnswerExplains', async () => {
+    const { tools, s } = await held(fakeOwner({ outcome: 'no_answer' }).owner);
+    expect(await tools.confirm_with_owner!.run({}, s, ctx().ctx)).toBe(
+      'The owner did not answer in time. Offer the caller another option from the search.',
+    );
+  });
+
+  it('needsAHoldFirst', async () => {
+    const f = fakeOwner({ outcome: 'yes' });
+    const tools = renterTools(fakeBackend().backend, f.owner);
+    expect(await tools.confirm_with_owner!.run({}, session(), ctx().ctx)).toBe('Error: hold a car first, then confirm with the owner.');
+    expect(f.requests).toEqual([]);
+  });
+
+  it('saysLetMeCheckThenProgressEvery10s', async () => {
+    vi.useFakeTimers();
+    let finish: (r: OwnerResult) => void = () => undefined;
+    const f = fakeOwner(() => new Promise<OwnerResult>((r) => (finish = r)));
+    const { tools, s } = await held(f.owner);
+    const c = ctx();
+    const pending = tools.confirm_with_owner!.run({}, s, c.ctx);
+    expect(c.said).toEqual(['Let me check with the owner. Stay on the line, it takes about a minute. ']);
+    await vi.advanceTimersByTimeAsync(25000);
+    expect(c.said.slice(1)).toEqual(['Still waiting for the owner. ', 'Still waiting for the owner. ']);
+    finish({ outcome: 'yes' });
+    await pending;
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(c.said).toHaveLength(3);
+  });
+
+  it('progressStopsWhenTheTurnIsInterruptedButYesStillCounts', async () => {
+    vi.useFakeTimers();
+    let finish: (r: OwnerResult) => void = () => undefined;
+    const f = fakeOwner(() => new Promise<OwnerResult>((r) => (finish = r)));
+    const { tools, s } = await held(f.owner);
+    const c = ctx();
+    const pending = tools.confirm_with_owner!.run({}, s, c.ctx);
+    c.controller.abort();
+    await vi.advanceTimersByTimeAsync(25000);
+    expect(c.said).toHaveLength(1);
+    finish({ outcome: 'yes' });
+    await pending;
+    expect(await tools.send_payment_link!.run({}, s)).toBe('Payment link sent by text message to the caller.');
+  });
+});
+

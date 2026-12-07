@@ -12,7 +12,20 @@ export function escapeXml(value: string): string {
 }
 
 export function renterTwiml(cfg: Config, params: Record<string, string>): string {
-  const allParams = { role: 'renter', ...params };
+  return relayTwiml(cfg, RENTER_GREETING, { role: 'renter', ...params });
+}
+
+export function ownerTwiml(cfg: Config, greeting: string, bookingId: string): string {
+  return relayTwiml(cfg, greeting, { role: 'owner', bookingId });
+}
+
+export function sayAndHangupTwiml(text: string): string {
+  return `<?xml version="1.0" encoding="UTF-8"?><Response><Say>${escapeXml(text)}</Say><Hangup/></Response>`;
+}
+
+export const HANGUP_TWIML = '<?xml version="1.0" encoding="UTF-8"?><Response><Hangup/></Response>';
+
+function relayTwiml(cfg: Config, greeting: string, allParams: Record<string, string>): string {
   const parameterTags = Object.entries(allParams)
     .map(([name, value]) => `<Parameter name="${escapeXml(name)}" value="${escapeXml(value)}"/>`)
     .join('');
@@ -20,7 +33,7 @@ export function renterTwiml(cfg: Config, params: Record<string, string>): string
   return (
     '<?xml version="1.0" encoding="UTF-8"?><Response>' +
     `<Connect action="https://${cfg.PUBLIC_HOST}/connect-action">` +
-    `<ConversationRelay url="wss://${cfg.PUBLIC_HOST}/ws" welcomeGreeting="${escapeXml(RENTER_GREETING)}"` +
+    `<ConversationRelay url="wss://${cfg.PUBLIC_HOST}/ws" welcomeGreeting="${escapeXml(greeting)}"` +
     ` dtmfDetection="true" interruptible="any" ignoreBackchannel="true" applicationReconnect="true"${voice}>` +
     parameterTags +
     '</ConversationRelay></Connect></Response>'

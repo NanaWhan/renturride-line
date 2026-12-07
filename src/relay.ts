@@ -16,7 +16,13 @@ export interface RelayDeps {
   systemFor(role: CallRole): string;
   logTurn(entry: TurnLog): void;
   logEvent(entry: Record<string, unknown>): void;
+  onSetup?(session: CallSession): void;
+  onDtmf?(session: CallSession, digit: string, io: { say(text: string): void; end(): void }): boolean;
+  onClose?(session: CallSession): void;
+  endDelayMs?: number;
 }
+
+export const END_DELAY_MS = 6000;
 
 const relayMessage = z.discriminatedUnion('type', [
   z.object({
@@ -45,6 +51,12 @@ function parse(raw: unknown): z.infer<typeof relayMessage> | null {
 export function handleRelaySocket(socket: RelaySocket, deps: RelayDeps): { session(): CallSession | undefined } {
   let session: CallSession | undefined;
   const send = (msg: object) => socket.send(JSON.stringify(msg));
+  let endScheduled = false;
+  const scheduleEnd = () => {
+    if (endScheduled) return;
+    endScheduled = true;
+    setTimeout(() => send({ type: 'end' }), deps.endDelayMs ?? END_DELAY_MS);
+  };
 
   const startTurn = (current: CallSession, userText: string) => {
     current.abort();
@@ -52,7 +64,11 @@ export function handleRelaySocket(socket: RelaySocket, deps: RelayDeps): { sessi
     runTurn(current, deps.provider, deps.toolsFor(current.role), send, {
       system: deps.systemFor(current.role),
       log: deps.logTurn,
-    }).catch((error: unknown) => {
+    })
+      .then(() => {
+        if (current.endRequested) scheduleEnd();
+      })
+      .catch((error: unknown) => {
       deps.logEvent({ event: 'relay_turn_failed', callSid: current.callSid, message: error instanceof Error ? error.message : String(error) });
     });
   };
@@ -72,6 +88,9 @@ export function handleRelaySocket(socket: RelaySocket, deps: RelayDeps): { sessi
       }
       session = new CallSession(msg.callSid, role);
       if (msg.from) session.facts.callerPhone = msg.from;
+      const bookingId = msg.customParameters?.bookingId;
+      if (role === 'owner' && bookingId) session.facts.bookingId = bookingId;
+      deps.onSetup?.(session);
       return;
     }
     if (msg.type === 'error') {
@@ -88,11 +107,19 @@ export function handleRelaySocket(socket: RelaySocket, deps: RelayDeps): { sessi
     } else if (msg.type === 'interrupt') {
       applyInterrupt(session, msg.utteranceUntilInterrupt);
     } else {
+      const io = { say: (text: string) => send({ type: 'text', token: text, last: true }), end: scheduleEnd };
+      if (deps.onDtmf) {
+        session.abort();
+        if (deps.onDtmf(session, msg.digit, io)) return;
+      }
       startTurn(session, `The caller pressed ${msg.digit}.`);
     }
   });
 
-  socket.on('close', () => session?.abort());
+  socket.on('close', () => {
+    session?.abort();
+    if (session) deps.onClose?.(session);
+  });
 
   return { session: () => session };
 }

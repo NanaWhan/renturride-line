@@ -3,10 +3,11 @@ import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { systemPromptFor } from '../src/agent/prompts.js';
-import { runTurn, type ToolRegistry } from '../src/agent/runner.js';
+import { runTurn, type ToolContext, type ToolRegistry } from '../src/agent/runner.js';
 import { CallSession } from '../src/agent/session.js';
 import { BackendClient } from '../src/backend/client.js';
 import { loadChatConfig } from '../src/config.js';
+import { Coordinator, SIMULATED_OWNER_TARGET } from '../src/coordinator.js';
 import { FallbackProvider } from '../src/llm/fallback.js';
 import { GeminiProvider } from '../src/llm/gemini.js';
 import { GroqProvider } from '../src/llm/groq.js';
@@ -30,13 +31,23 @@ const provider: LlmProvider = values.replay
 const session = new CallSession(`CHAT-${Date.now()}`, 'renter');
 session.facts.callerPhone = values.phone;
 
+const backend = BackendClient.fromConfig(cfg);
+const coordinator = new Coordinator({
+  backend,
+  placeCall: async () => {
+    throw new Error('The text harness only uses the simulated owner');
+  },
+  log: (entry) => console.log(`  [owner] ${JSON.stringify(entry)}`),
+});
+const owner = { coordinator, targetFor: () => SIMULATED_OWNER_TARGET };
+
 const tools: ToolRegistry = Object.fromEntries(
-  Object.entries(renterTools(BackendClient.fromConfig(cfg))).map(([name, tool]) => [
+  Object.entries(renterTools(backend, owner)).map(([name, tool]) => [
     name,
     {
       spec: tool.spec,
-      run: async (args: Record<string, unknown>, s: CallSession) => {
-        const result = await tool.run(args, s);
+      run: async (args: Record<string, unknown>, s: CallSession, ctx?: ToolContext) => {
+        const result = await tool.run(args, s, ctx);
         console.log(`\n  [tool] ${name} ${JSON.stringify(args)}\n  [result] ${result}`);
         return result;
       },
@@ -47,7 +58,7 @@ const tools: ToolRegistry = Object.fromEntries(
 const rl = createInterface({ input: process.stdin, output: process.stdout });
 const prompt = () => process.stdout.write('\nYou: ');
 console.log(`Text chat with the renter agent (${provider.name}). Caller phone ${values.phone}.`);
-console.log('Commands: /owner yes (simulate the owner saying yes), /quit\n');
+console.log('The owner is simulated: confirm_with_owner gets a yes after 8 s. Commands: /owner yes (mark the owner yes by hand), /quit\n');
 console.log(`Agent: ${RENTER_GREETING}`);
 prompt();
 

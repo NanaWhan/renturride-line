@@ -2,14 +2,24 @@ import { z } from 'zod';
 import type { ToolRegistry } from '../agent/runner.js';
 import type { CallSession } from '../agent/session.js';
 import type { BackendClient, CarOption } from '../backend/client.js';
+import type { Coordinator, OwnerResult } from '../coordinator.js';
 import { toE164 } from '../phone.js';
 import { spokenDateTime } from '../speech.js';
 
 export type RenterBackend = Pick<BackendClient, 'searchCars' | 'createHold' | 'paymentLink' | 'bookingsByPhone'>;
 
+export type RenterOwnerLink = {
+  coordinator: Pick<Coordinator, 'requestOwnerAnswer'>;
+  targetFor(session: CallSession): string;
+};
+
+export const LET_ME_CHECK = 'Let me check with the owner. Stay on the line, it takes about a minute. ';
+export const STILL_WAITING = 'Still waiting for the owner. ';
+const PROGRESS_EVERY_MS = 10000;
+
 type RenterState = {
   lastSearch?: { start: string; end: string; options: CarOption[] };
-  hold?: { bookingId: string; car: string };
+  hold?: { bookingId: string; car: string; start: string; end: string; area: string };
   ownerYes: Set<string>;
 };
 
@@ -28,7 +38,7 @@ export function markOwnerYes(session: CallSession, bookingId: string): void {
   stateOf(session).ownerYes.add(bookingId);
 }
 
-export function currentHold(session: CallSession): { bookingId: string; car: string } | undefined {
+export function currentHold(session: CallSession): RenterState['hold'] {
   return stateOf(session).hold;
 }
 
@@ -54,8 +64,8 @@ function describeOption(option: CarOption, index: number): string {
   return `Option ${index + 1}: ${option.name}, ${option.transmission}, ${option.dailyRate} cedis a day, ${option.totalAmount} cedis in total${place}.`;
 }
 
-export function renterTools(backend: RenterBackend): ToolRegistry {
-  return {
+export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): ToolRegistry {
+  const tools: ToolRegistry = {
     search_cars: {
       spec: {
         name: 'search_cars',
@@ -132,7 +142,7 @@ export function renterTools(backend: RenterBackend): ToolRegistry {
           if (result.code === 'unavailable') return 'That car was just taken by someone else. Offer the caller another option.';
           return `Error: ${result.message ?? `the hold failed (${result.code}).`}`;
         }
-        state.hold = { bookingId: result.value.bookingId, car: car.name };
+        state.hold = { bookingId: result.value.bookingId, car: car.name, start: search.start, end: search.end, area: parsed.data.pickupArea.trim() };
         session.facts.heldCar = car.name;
         return `Held the ${car.name} for 30 minutes, ${result.value.totalAmount} cedis in total. Next, the owner must confirm the car is free.`;
       },
@@ -172,6 +182,55 @@ export function renterTools(backend: RenterBackend): ToolRegistry {
           .map((b) => `Booking ${b.displayId}: ${b.carName}, ${spokenDateTime(b.start)} to ${spokenDateTime(b.end)}, ${b.status}, ${b.paid ? 'paid' : 'not paid'}.`)
           .join(' ');
       },
+    },
+  };
+  if (owner) tools.confirm_with_owner = confirmWithOwner(owner);
+  return tools;
+}
+
+function describeOwnerResult(car: string, result: OwnerResult): string {
+  if (result.outcome === 'yes') return `The owner confirmed the ${car} is free. Now call send_payment_link.`;
+  if (result.outcome === 'no') {
+    const until = result.busyUntil ? ` It is busy until ${spokenDateTime(result.busyUntil)}.` : '';
+    return `The owner said the ${car} is not free.${until} Offer another option from the search.`;
+  }
+  return 'The owner did not answer in time. Offer the caller another option from the search.';
+}
+
+function confirmWithOwner(owner: RenterOwnerLink): ToolRegistry[string] {
+  return {
+    spec: {
+      name: 'confirm_with_owner',
+      description: 'Call the owner of the held car to confirm it is really free. Takes up to a minute; the caller hears progress.',
+      parameters: { type: 'object', properties: {} },
+    },
+    run: async (_args, session, ctx) => {
+      const state = stateOf(session);
+      const hold = state.hold;
+      if (!hold) return 'Error: hold a car first, then confirm with the owner.';
+      const say = (text: string) => {
+        if (!ctx?.signal.aborted) ctx?.say(text);
+      };
+      say(LET_ME_CHECK);
+      const progress = setInterval(() => {
+        if (ctx?.signal.aborted) clearInterval(progress);
+        else say(STILL_WAITING);
+      }, PROGRESS_EVERY_MS);
+      try {
+        const result = await owner.coordinator.requestOwnerAnswer({
+          bookingId: hold.bookingId,
+          renterCallSid: session.callSid,
+          ownerTarget: owner.targetFor(session),
+          car: hold.car,
+          start: hold.start,
+          end: hold.end,
+          area: hold.area,
+        });
+        if (result.outcome === 'yes') state.ownerYes.add(hold.bookingId);
+        return describeOwnerResult(hold.car, result);
+      } finally {
+        clearInterval(progress);
+      }
     },
   };
 }

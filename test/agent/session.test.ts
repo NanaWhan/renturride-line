@@ -70,4 +70,22 @@ describe('applyInterrupt', () => {
     applyInterrupt(s, '');
     expect(s.history).toEqual([{ role: 'user', content: 'Hi' }]);
   });
+
+  it('trimDropsToolCallsThatNeverGotResults', () => {
+    const s = new CallSession('CA1', 'renter');
+    s.history.push({ role: 'user', content: 'check the owner' });
+    s.history.push({ role: 'assistant', toolCalls: [{ id: 't1', name: 'confirm_with_owner', args: {} }] });
+    s.history.push({ role: 'user', content: 'hello?' });
+    s.history.push({ role: 'assistant', toolCalls: [{ id: 't2', name: 'confirm_with_owner', args: {} }] });
+    s.history.push({ role: 'tool', toolCallId: 't2', name: 'confirm_with_owner', content: 'yes' });
+    s.history.push({ role: 'tool', toolCallId: 't1', name: 'confirm_with_owner', content: 'late' });
+    const messages = s.trimmedMessages('SYSTEM').slice(1);
+    expect(messages).toEqual([
+      { role: 'user', content: 'check the owner' },
+      { role: 'user', content: 'hello?' },
+      { role: 'assistant', toolCalls: [{ id: 't2', name: 'confirm_with_owner', args: {} }] },
+      { role: 'tool', toolCallId: 't2', name: 'confirm_with_owner', content: 'yes' },
+    ]);
+  });
 });
+

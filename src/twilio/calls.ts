@@ -1,0 +1,38 @@
+import twilio from 'twilio';
+import type { Config } from '../config.js';
+
+export type CreateCall = (params: {
+  to: string;
+  from: string;
+  url: string;
+  method: 'POST';
+  statusCallback: string;
+  statusCallbackMethod: 'POST';
+  statusCallbackEvent: string[];
+  timeout: number;
+}) => Promise<{ sid: string }>;
+
+const CALLABLE_OWNER = /^(\+[1-9]\d{7,14}|client:[A-Za-z0-9_-]+)$/;
+const OWNER_RING_SECONDS = 25;
+
+function twilioCreateCall(cfg: Config): CreateCall {
+  const client = twilio(cfg.TWILIO_ACCOUNT_SID, cfg.TWILIO_AUTH_TOKEN);
+  return (params) => client.calls.create(params);
+}
+
+export function ownerCallPlacer(cfg: Config, create: CreateCall = twilioCreateCall(cfg)): (target: string, bookingId: string) => Promise<string> {
+  return async (target, bookingId) => {
+    if (!CALLABLE_OWNER.test(target)) throw new Error(`${target} is not a callable owner target`);
+    const call = await create({
+      to: target,
+      from: cfg.TWILIO_NUMBER,
+      url: `https://${cfg.PUBLIC_HOST}/voice/owner?bookingId=${encodeURIComponent(bookingId)}`,
+      method: 'POST',
+      statusCallback: `https://${cfg.PUBLIC_HOST}/call-status`,
+      statusCallbackMethod: 'POST',
+      statusCallbackEvent: ['completed'],
+      timeout: OWNER_RING_SECONDS,
+    });
+    return call.sid;
+  };
+}

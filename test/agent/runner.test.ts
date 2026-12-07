@@ -133,4 +133,27 @@ describe('runTurn', () => {
     expect(t.sent).toEqual([{ type: 'text', token: 'Hel', last: false }]);
     expect(t.logs[0]).toMatchObject({ interrupted: true });
   });
+
+  it('toolCanSpeakThroughItsContext', async () => {
+    const t = setup();
+    t.tools.search_cars!.run = async (_args, _s, ctx) => {
+      ctx?.say('Checking. ');
+      return 'One car.';
+    };
+    await runTurn(t.session, new ReplayProvider([toolTurn(), [{ type: 'text', delta: 'Done.' }, done]]), t.tools, t.send, t.opts);
+    expect(t.text()).toBe('Checking. Done.');
+  });
+
+  it('toolContextIsSilentAfterAbort', async () => {
+    const t = setup();
+    let say: ((text: string) => void) | undefined;
+    t.tools.search_cars!.run = async (_args, s, ctx) => {
+      say = ctx?.say;
+      s.abort();
+      return 'One car.';
+    };
+    await runTurn(t.session, new ReplayProvider([toolTurn()]), t.tools, t.send, t.opts);
+    say?.('late words');
+    expect(t.text()).not.toContain('late words');
+  });
 });

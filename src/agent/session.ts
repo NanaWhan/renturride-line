@@ -8,6 +8,7 @@ export class CallSession {
   history: ChatMessage[] = [];
   facts: Record<string, string> = {};
   turn = 0;
+  endRequested = false;
   private controller: AbortController | null = null;
 
   constructor(
@@ -35,8 +36,29 @@ export class CallSession {
     }
     const userIndexes = this.history.flatMap((m, i) => (m.role === 'user' ? [i] : []));
     const start = userIndexes.length > KEPT_USER_TURNS ? (userIndexes[userIndexes.length - KEPT_USER_TURNS] ?? 0) : 0;
-    return messages.concat(this.history.slice(start));
+    return messages.concat(withoutDanglingToolCalls(this.history.slice(start)));
   }
+}
+
+function withoutDanglingToolCalls(history: ChatMessage[]): ChatMessage[] {
+  const kept: ChatMessage[] = [];
+  for (let i = 0; i < history.length; i++) {
+    const message = history[i]!;
+    if (message.role === 'tool') continue;
+    if (message.role === 'assistant' && 'toolCalls' in message) {
+      const results: ChatMessage[] = [];
+      let j = i + 1;
+      while (j < history.length && history[j]!.role === 'tool') results.push(history[j++]!);
+      const ids = new Set(message.toolCalls.map((c) => c.id));
+      const own = results.filter((r) => r.role === 'tool' && ids.has(r.toolCallId));
+      const answered = new Set(own.map((r) => (r.role === 'tool' ? r.toolCallId : '')));
+      if (message.toolCalls.every((c) => answered.has(c.id))) kept.push(message, ...own);
+      i = j - 1;
+      continue;
+    }
+    kept.push(message);
+  }
+  return kept;
 }
 
 export function applyInterrupt(session: CallSession, utteranceUntilInterrupt: string): void {

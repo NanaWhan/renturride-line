@@ -153,6 +153,83 @@ describe('handleRelaySocket', () => {
   });
 });
 
+describe('relay hooks for owner calls', () => {
+  const ownerSetup = { type: 'setup', callSid: 'CA-owner', from: '+15550000000', to: '+233244000001', customParameters: { role: 'owner', bookingId: 'b1' } };
+
+  it('copiesBookingIdAndRunsOnSetup', () => {
+    const socket = new FakeSocket();
+    const seen: string[] = [];
+    const relay = handleRelaySocket(socket, { ...deps(new ReplayProvider([])), onSetup: (s) => void seen.push(s.callSid) });
+    socket.receive(ownerSetup);
+    expect(relay.session()?.facts.bookingId).toBe('b1');
+    expect(seen).toEqual(['CA-owner']);
+  });
+
+  it('renterSetupDoesNotTakeABookingId', () => {
+    const socket = new FakeSocket();
+    const relay = handleRelaySocket(socket, deps(new ReplayProvider([])));
+    socket.receive({ ...setupMsg('renter'), customParameters: { role: 'renter', bookingId: 'b9' } });
+    expect(relay.session()?.facts.bookingId).toBeUndefined();
+  });
+
+  it('handledDtmfSkipsTheModelAndCanEndTheCall', async () => {
+    vi.useFakeTimers();
+    try {
+      const socket = new FakeSocket();
+      const provider = new ReplayProvider([]);
+      handleRelaySocket(socket, {
+        ...deps(provider),
+        endDelayMs: 4000,
+        onDtmf: (_s, digit, io) => {
+          io.say(`got ${digit}`);
+          io.end();
+          return true;
+        },
+      });
+      socket.receive(ownerSetup);
+      socket.receive({ type: 'dtmf', digit: '1' });
+      expect(socket.sent).toEqual([{ type: 'text', token: 'got 1', last: true }]);
+      await vi.advanceTimersByTimeAsync(3999);
+      expect(socket.sent).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(socket.sent.at(-1)).toEqual({ type: 'end' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('unhandledDtmfStillBecomesAPrompt', async () => {
+    const socket = new FakeSocket();
+    const relay = handleRelaySocket(socket, { ...deps(new ReplayProvider([[{ type: 'text', delta: 'ok' }, done]])), onDtmf: () => false });
+    socket.receive(setupMsg('renter'));
+    socket.receive({ type: 'dtmf', digit: '5' });
+    await vi.waitFor(() => expect(socket.sent.at(-1)).toMatchObject({ last: true }));
+    expect(relay.session()?.history[0]).toEqual({ role: 'user', content: 'The caller pressed 5.' });
+  });
+
+  it('endRequestedDuringATurnEndsAfterIt', async () => {
+    const socket = new FakeSocket();
+    const relay = handleRelaySocket(socket, {
+      ...deps(new ReplayProvider([[{ type: 'text', delta: 'Goodbye.' }, done]])),
+      endDelayMs: 10,
+    });
+    socket.receive(ownerSetup);
+    relay.session()!.endRequested = true;
+    socket.receive(prompt('yes it is free'));
+    await vi.waitFor(() => expect(socket.sent.at(-1)).toEqual({ type: 'end' }));
+    expect(socket.tokens()).toBe('Goodbye.');
+  });
+
+  it('closeRunsOnClose', () => {
+    const socket = new FakeSocket();
+    const closed: string[] = [];
+    handleRelaySocket(socket, { ...deps(new ReplayProvider([])), onClose: (s) => void closed.push(`${s.role}:${s.callSid}`) });
+    socket.receive(setupMsg('renter'));
+    socket.emit('close');
+    expect(closed).toEqual(['renter:CA1']);
+  });
+});
+
 describe('/ws route', () => {
   it('refusesUnsignedUpgrade', async () => {
     const app = await buildServer(testConfig(), { provider: new ReplayProvider([]) });

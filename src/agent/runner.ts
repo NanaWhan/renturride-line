@@ -4,7 +4,9 @@ import type { CallSession } from './session.js';
 
 export type { TurnLog } from '../metrics.js';
 
-export type ToolRegistry = Record<string, { spec: ToolSpec; run(args: Record<string, unknown>, session: CallSession): Promise<string> }>;
+export type ToolContext = { say(text: string): void; signal: AbortSignal };
+
+export type ToolRegistry = Record<string, { spec: ToolSpec; run(args: Record<string, unknown>, session: CallSession, ctx?: ToolContext): Promise<string> }>;
 
 export type RelayText = { type: 'text'; token: string; last: boolean };
 
@@ -19,11 +21,11 @@ export const FILLER = 'One moment. ';
 export const TOO_MANY_TOOLS = "Sorry, I couldn't finish that. Could you say it again?";
 export const PROVIDER_FAILED = "Sorry, I'm having trouble right now. Could you say that again?";
 
-async function runTool(tools: ToolRegistry, call: ToolCall, session: CallSession): Promise<string> {
+async function runTool(tools: ToolRegistry, call: ToolCall, session: CallSession, ctx: ToolContext): Promise<string> {
   const tool = tools[call.name];
   if (!tool) return `Error: no tool named ${call.name}.`;
   try {
-    return await tool.run(call.args, session);
+    return await tool.run(call.args, session, ctx);
   } catch (error) {
     return `Error: ${call.name} failed: ${error instanceof Error ? error.message : String(error)}`;
   }
@@ -51,6 +53,12 @@ export async function runTurn(
   const speak = (token: string) => {
     sentAny = true;
     send({ type: 'text', token, last: false });
+  };
+  const toolContext: ToolContext = {
+    say: (text) => {
+      if (!signal.aborted) speak(text);
+    },
+    signal,
   };
   const filler = setTimeout(() => {
     if (!sentAny && !signal.aborted) speak(FILLER);
@@ -83,7 +91,7 @@ export async function runTurn(
       toolRounds++;
       session.history.push({ role: 'assistant', toolCalls: calls });
       for (const call of calls) {
-        const content = await runTool(tools, call, session);
+        const content = await runTool(tools, call, session, toolContext);
         if (signal.aborted) return;
         session.history.push({ role: 'tool', toolCallId: call.id, name: call.name, content });
       }
