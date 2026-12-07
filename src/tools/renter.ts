@@ -277,15 +277,17 @@ function scheduleCallback(owner: RenterOwnerLink): ToolRegistry[string] {
       description: 'After the owner was texted a link, book a call back to this caller for when the owner answers, then end the call.',
       parameters: { type: 'object', properties: {} },
     },
-    run: (_args, session) => {
-      const state = stateOf(session);
-      const hold = state.hold;
-      if (!hold || !state.ownerLinkSent.has(hold.bookingId)) return CALLBACK_NEEDS_LINK;
-      const target = callbackTarget(session);
-      if (!target) return "Error: I can't call this caller back; their number is unknown.";
-      if (!owner.coordinator.scheduleCallback(hold.bookingId, target)) return 'Error: that request is no longer open. Offer another car.';
-      session.endRequested = true;
-      return "Call back booked. Say: I'll call you back as soon as the owner answers. Goodbye.";
-    },
+    run: (_args, session) => Promise.resolve(bookCallback(owner, session)),
   };
+}
+
+function bookCallback(owner: RenterOwnerLink, session: CallSession): string {
+  const state = stateOf(session);
+  const hold = state.hold;
+  if (!hold || !state.ownerLinkSent.has(hold.bookingId)) return CALLBACK_NEEDS_LINK;
+  const target = callbackTarget(session);
+  if (!target) return "Error: I can't call this caller back; their number is unknown.";
+  if (!owner.coordinator.scheduleCallback(hold.bookingId, target)) return 'Error: that request is no longer open. Offer another car.';
+  session.endRequested = true;
+  return "Call back booked. Say: I'll call you back as soon as the owner answers. Goodbye.";
 }

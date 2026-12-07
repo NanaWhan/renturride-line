@@ -12,7 +12,7 @@ export interface ToolContext {
 
 export type ToolRegistry = Record<
   string,
-  { spec: ToolSpec; run(args: Record<string, unknown>, session: CallSession, ctx?: ToolContext): string | Promise<string> }
+  { spec: ToolSpec; run(args: Record<string, unknown>, session: CallSession, ctx?: ToolContext): Promise<string> }
 >;
 
 export interface RelayText {
