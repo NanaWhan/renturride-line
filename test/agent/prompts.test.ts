@@ -38,6 +38,14 @@ describe('systemPromptFor', () => {
     expect(systemPromptFor('renter', now)).toMatch(/call search_cars before asking about budget or gearbox/i);
   });
 
+  it('renterPromptSearchesStraightAwayWhenTheFirstMessageHasEverything', () => {
+    const prompt = systemPromptFor('renter', now);
+    expect(prompt).toContain(
+      "If the caller's first message already gives the pickup and return days, times and area, call search_cars straight away, before saying anything else. A day with no year means the next one from today.",
+    );
+    expect(prompt).toContain('call search_cars before asking about budget or gearbox');
+  });
+
   it('ownerPromptAsksForPlainSpeechOnly', () => {
     expect(systemPromptFor('owner', now)).toMatch(/no markdown/i);
   });

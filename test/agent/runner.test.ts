@@ -289,6 +289,114 @@ describe('runTurn progress line', () => {
     expect(t.text()).toBe(`Checking. ${STILL_WORKING}Done.`);
   });
 
+  const slowToolTurn = (id = 'c1') => [
+    { type: 'wait' as const, ms: 500 },
+    { type: 'tool_calls' as const, calls: [{ id, name: 'search_cars', args: { area: 'Osu' } }] },
+    done,
+  ];
+
+  const sayLater = (t: ReturnType<typeof setup>, ms: number, line: string) => {
+    t.tools.search_cars!.run = async (_args, _s, ctx) => {
+      setTimeout(() => ctx?.say(line), ms);
+      return 'One car.';
+    };
+  };
+
+  it('waitsTheFullProgressGapAfterTheFiller', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    const provider = rounds(slowToolTurn(), [{ type: 'wait', ms: 8000 }, { type: 'text', delta: 'Done.' }, done]);
+    const turn = runTurn(t.session, provider, t.tools, t.send, t.opts);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(t.text()).toBe(FILLER);
+    await vi.advanceTimersByTimeAsync(2499);
+    expect(t.text()).toBe(FILLER);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(t.text()).toBe(`${FILLER}${STILL_WORKING}`);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await turn;
+    expect(t.text()).toBe(`${FILLER}${STILL_WORKING}Done.`);
+  });
+
+  it('pushesTheProgressLineBackAfterToolSpeech', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    sayLater(t, 1500, 'Checking. ');
+    const provider = rounds(toolTurn(), [{ type: 'wait', ms: 8000 }, { type: 'text', delta: 'Done.' }, done]);
+    const turn = runTurn(t.session, provider, t.tools, t.send, { ...t.opts, fillerMs: quietFiller });
+    await vi.advanceTimersByTimeAsync(3999);
+    expect(t.text()).toBe('Checking. ');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(t.text()).toBe(`Checking. ${STILL_WORKING}`);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await turn;
+    expect(t.text()).toBe(`Checking. ${STILL_WORKING}Done.`);
+  });
+
+  it('staysSilentAfterAbortWhileTheProgressTimerIsRearmed', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    sayLater(t, 1500, 'Checking. ');
+    const provider = rounds(toolTurn(), [{ type: 'wait', ms: 8000 }, { type: 'text', delta: 'Done.' }, done]);
+    const turn = runTurn(t.session, provider, t.tools, t.send, { ...t.opts, fillerMs: quietFiller });
+    await vi.advanceTimersByTimeAsync(3000);
+    t.session.abort();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await turn;
+    expect(t.text()).toBe('Checking. ');
+    expect(t.logs[0]).toMatchObject({ interrupted: true });
+  });
+
+  it('keepsTheRearmedGapWhenProgressMsIsSet', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    sayLater(t, 300, 'Checking. ');
+    const provider = rounds(toolTurn(), [{ type: 'wait', ms: 5000 }, { type: 'text', delta: 'Done.' }, done]);
+    const turn = runTurn(t.session, provider, t.tools, t.send, { ...t.opts, fillerMs: quietFiller, progressMs: 400 });
+    await vi.advanceTimersByTimeAsync(699);
+    expect(t.text()).toBe('Checking. ');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(t.text()).toBe(`Checking. ${STILL_WORKING}`);
+    await vi.advanceTimersByTimeAsync(5000);
+    await turn;
+  });
+
+  it('textThatForSpeechStripsDoesNotCancelTheProgressLine', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    const provider = rounds(toolTurn(), [
+      { type: 'wait', ms: 1000 },
+      { type: 'text', delta: '**' },
+      { type: 'wait', ms: 6000 },
+      { type: 'text', delta: 'Done.' },
+      done,
+    ]);
+    const turn = runTurn(t.session, provider, t.tools, t.send, { ...t.opts, fillerMs: quietFiller });
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(t.sent).toEqual([{ type: 'text', token: STILL_WORKING, last: false }]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await turn;
+    expect(t.text()).toBe(`${STILL_WORKING}Done.`);
+    expect(t.session.history).toContainEqual({ role: 'assistant', content: '**Done.' });
+  });
+
+  it('aRealWordCancelsTheProgressLine', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    const provider = rounds(toolTurn(), [
+      { type: 'wait', ms: 1000 },
+      { type: 'text', delta: '**' },
+      { type: 'text', delta: 'Hi.' },
+      { type: 'wait', ms: 6000 },
+      { type: 'text', delta: ' Done.' },
+      done,
+    ]);
+    const turn = runTurn(t.session, provider, t.tools, t.send, { ...t.opts, fillerMs: quietFiller });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await turn;
+    expect(t.text()).toBe('Hi. Done.');
+  });
+
   it('staysSilentWhenTheTurnIsAbortedWhileWaiting', async () => {
     vi.useFakeTimers();
     const t = setup();

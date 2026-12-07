@@ -49,6 +49,7 @@ export async function runTurn(
   const startedAt = Date.now();
   let firstTokenAt: number | null = null;
   let sentAny = false;
+  let lastSpokeAt: number | null = null;
   let inputTokens = 0;
   let outputTokens = 0;
   let toolRounds = 0;
@@ -56,6 +57,7 @@ export async function runTurn(
 
   const speak = (token: string) => {
     sentAny = true;
+    lastSpokeAt = Date.now();
     send({ type: 'text', token, last: false });
   };
   const toolContext: ToolContext = {
@@ -69,28 +71,36 @@ export async function runTurn(
     if (!sentAny && !signal.aborted) speak(FILLER);
   }, options.fillerMs ?? 1500);
 
+  const progressMs = options.progressMs ?? 2500;
   let progress: NodeJS.Timeout | undefined;
+  let roundHasText = false;
+  const armProgress = (delay: number) => {
+    progress = setTimeout(() => {
+      if (roundHasText || signal.aborted) return;
+      const sinceSpeech = lastSpokeAt === null ? progressMs : Date.now() - lastSpokeAt;
+      if (sinceSpeech < progressMs) armProgress(progressMs - sinceSpeech);
+      else speak(STILL_WORKING);
+    }, delay);
+  };
 
   try {
     for (;;) {
       const assistant = { role: 'assistant' as const, content: '' };
       let calls: ToolCall[] | null = null;
-      let roundHasText = false;
-      if (toolRounds > 0) {
-        progress = setTimeout(() => {
-          if (!roundHasText && !signal.aborted) speak(STILL_WORKING);
-        }, options.progressMs ?? 2500);
-      }
+      roundHasText = false;
+      if (toolRounds > 0) armProgress(progressMs);
       for await (const event of provider.stream(session.trimmedMessages(options.system), specs, signal)) {
         if (signal.aborted) return;
         if (event.type === 'text') {
-          roundHasText = true;
-          clearTimeout(progress);
           if (assistant.content === '') session.history.push(assistant);
           assistant.content += event.delta;
           firstTokenAt ??= Date.now();
           const spoken = forSpeech(event.delta);
-          if (spoken !== '') speak(spoken);
+          if (spoken !== '') {
+            roundHasText = true;
+            clearTimeout(progress);
+            speak(spoken);
+          }
         } else if (event.type === 'tool_calls') {
           calls = event.calls;
         } else if (event.type === 'switched') {
