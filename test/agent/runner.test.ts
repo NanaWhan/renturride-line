@@ -2,9 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CallSession } from '../../src/agent/session.js';
 import { runTurn, type ToolRegistry, type TurnLog } from '../../src/agent/runner.js';
 import { ReplayProvider } from '../../src/llm/replay.js';
-import { ScriptedProvider, done, httpError } from '../llm/fakes.js';
-import { QuotaExhaustedError } from '../../src/llm/types.js';
-import { QUOTA_EXHAUSTED } from '../../src/agent/runner.js';
+import { ScriptedProvider, done, httpError, type Step } from '../llm/fakes.js';
+import { FallbackProvider } from '../../src/llm/fallback.js';
+import { QuotaExhaustedError, type LlmProvider } from '../../src/llm/types.js';
+import { FILLER, PROVIDER_FAILED, QUOTA_EXHAUSTED, STILL_WORKING } from '../../src/agent/runner.js';
 
 const searchSpec = { name: 'search_cars', description: 'Find cars', parameters: { type: 'object' } };
 
@@ -194,5 +195,152 @@ describe('runTurn', () => {
     await runTurn(t.session, new ReplayProvider([toolTurn()]), t.tools, t.send, t.opts);
     say?.('late words');
     expect(t.text()).not.toContain('late words');
+  });
+});
+
+function rounds(...steps: Step[][]): LlmProvider {
+  const providers = steps.map((s) => new ScriptedProvider('groq', s));
+  let next = 0;
+  return { name: 'groq', stream: (messages, tools, signal) => providers[next++]!.stream(messages, tools, signal) };
+}
+
+describe('runTurn progress line', () => {
+  const quietFiller = 1_000_000;
+
+  it('speaksStillWorkingOnceWhenTheRoundAfterAToolIsSlow', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    const provider = rounds(toolTurn(), [{ type: 'wait', ms: 6000 }, { type: 'text', delta: 'Done.' }, done]);
+    const turn = runTurn(t.session, provider, t.tools, t.send, { ...t.opts, fillerMs: quietFiller });
+    await vi.advanceTimersByTimeAsync(2499);
+    expect(t.sent).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(t.sent).toEqual([{ type: 'text', token: STILL_WORKING, last: false }]);
+    await vi.advanceTimersByTimeAsync(6000);
+    await turn;
+    expect(t.text()).toBe(`${STILL_WORKING}Done.`);
+  });
+
+  it('honoursProgressMs', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    const provider = rounds(toolTurn(), [{ type: 'wait', ms: 1000 }, { type: 'text', delta: 'Done.' }, done]);
+    const turn = runTurn(t.session, provider, t.tools, t.send, { ...t.opts, fillerMs: quietFiller, progressMs: 400 });
+    await vi.advanceTimersByTimeAsync(399);
+    expect(t.sent).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(t.sent).toEqual([{ type: 'text', token: STILL_WORKING, last: false }]);
+    await vi.advanceTimersByTimeAsync(1000);
+    await turn;
+  });
+
+  it('staysSilentWhenTheRoundSpeaksBeforeProgressMs', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    const provider = rounds(toolTurn(), [
+      { type: 'wait', ms: 1000 },
+      { type: 'text', delta: 'Done.' },
+      { type: 'wait', ms: 5000 },
+      { type: 'text', delta: ' More.' },
+      done,
+    ]);
+    const turn = runTurn(t.session, provider, t.tools, t.send, { ...t.opts, fillerMs: quietFiller });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await turn;
+    expect(t.text()).toBe('Done. More.');
+  });
+
+  it('neverSpeaksItInTheFirstRound', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    const provider = rounds([{ type: 'wait', ms: 6000 }, { type: 'text', delta: 'Hi.' }, done]);
+    const turn = runTurn(t.session, provider, t.tools, t.send, t.opts);
+    await vi.advanceTimersByTimeAsync(7000);
+    await turn;
+    expect(t.text()).toBe(`${FILLER}Hi.`);
+    expect(t.text()).not.toContain(STILL_WORKING);
+  });
+
+  it('speaksItAtMostOncePerRound', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    const provider = rounds(
+      toolTurn('a'),
+      [{ type: 'wait', ms: 6000 }, ...toolTurn('b')],
+      [{ type: 'wait', ms: 3000 }, { type: 'text', delta: 'Done.' }, done],
+    );
+    const turn = runTurn(t.session, provider, t.tools, t.send, { ...t.opts, fillerMs: quietFiller });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await turn;
+    expect(t.text()).toBe(`${STILL_WORKING}${STILL_WORKING}Done.`);
+  });
+
+  it('countsOnlyModelTextNotToolSpeech', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    t.tools.search_cars!.run = async (_args, _s, ctx) => {
+      ctx?.say('Checking. ');
+      return 'One car.';
+    };
+    const provider = rounds(toolTurn(), [{ type: 'wait', ms: 4000 }, { type: 'text', delta: 'Done.' }, done]);
+    const turn = runTurn(t.session, provider, t.tools, t.send, { ...t.opts, fillerMs: quietFiller });
+    await vi.advanceTimersByTimeAsync(5000);
+    await turn;
+    expect(t.text()).toBe(`Checking. ${STILL_WORKING}Done.`);
+  });
+
+  it('staysSilentWhenTheTurnIsAbortedWhileWaiting', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    const provider = rounds(toolTurn(), [{ type: 'wait', ms: 6000 }, { type: 'text', delta: 'Done.' }, done]);
+    const turn = runTurn(t.session, provider, t.tools, t.send, { ...t.opts, fillerMs: quietFiller });
+    await vi.advanceTimersByTimeAsync(1000);
+    t.session.abort();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await turn;
+    expect(t.sent).toEqual([]);
+    expect(t.logs[0]).toMatchObject({ interrupted: true });
+    expect(t.logs[0]).not.toHaveProperty('error');
+  });
+});
+
+describe('runTurn with a backup model that never answers', () => {
+  function hangingFallback(logs: unknown[]) {
+    const primary = new ScriptedProvider('groq', [{ type: 'wait', ms: 600_000 }, done]);
+    const secondary = new ScriptedProvider('gemini', [{ type: 'wait', ms: 600_000 }, done]);
+    return new FallbackProvider(primary, secondary, { log: (entry) => logs.push(entry) });
+  }
+
+  it('speaksFillerThenApologisesAndEndsTheTurn', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    const fallbackLogs: unknown[] = [];
+    const turn = runTurn(t.session, hangingFallback(fallbackLogs), t.tools, t.send, t.opts);
+    await vi.advanceTimersByTimeAsync(12_000);
+    await turn;
+    expect(t.sent).toEqual([
+      { type: 'text', token: FILLER, last: false },
+      { type: 'text', token: PROVIDER_FAILED, last: false },
+      { type: 'text', token: '', last: true },
+    ]);
+    expect(t.logs).toHaveLength(1);
+    expect(t.logs[0]).toMatchObject({ provider: 'gemini', error: 'gemini gave no first event within 8000 ms', interrupted: false });
+    expect(fallbackLogs).toContainEqual({ event: 'llm_secondary_timeout', provider: 'gemini', ms: 8000 });
+  });
+
+  it('staysSilentWhenTheCallerInterruptsDuringTheBackupWait', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    const fallbackLogs: unknown[] = [];
+    const turn = runTurn(t.session, hangingFallback(fallbackLogs), t.tools, t.send, t.opts);
+    await vi.advanceTimersByTimeAsync(5000);
+    t.session.abort();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await turn;
+    expect(t.text()).toBe(FILLER);
+    expect(t.text()).not.toContain(PROVIDER_FAILED);
+    expect(t.logs[0]).toMatchObject({ interrupted: true });
+    expect(t.logs[0]).not.toHaveProperty('error');
+    expect(fallbackLogs.some((l) => (l as { event: string }).event === 'llm_secondary_timeout')).toBe(false);
   });
 });

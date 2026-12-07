@@ -15,10 +15,12 @@ export interface RunTurnOptions {
   system: string;
   log?: (entry: TurnLog) => void;
   fillerMs?: number;
+  progressMs?: number;
   maxToolRounds?: number;
 }
 
 export const FILLER = 'One moment. ';
+export const STILL_WORKING = 'Just a moment more. ';
 export const TOO_MANY_TOOLS = "Sorry, I couldn't finish that. Could you say it again?";
 export const PROVIDER_FAILED = "Sorry, I'm having trouble right now. Could you say that again?";
 export const QUOTA_EXHAUSTED = 'Sorry, our assistant is very busy right now. Please call back in a minute.';
@@ -67,13 +69,23 @@ export async function runTurn(
     if (!sentAny && !signal.aborted) speak(FILLER);
   }, options.fillerMs ?? 1500);
 
+  let progress: NodeJS.Timeout | undefined;
+
   try {
     for (;;) {
       const assistant = { role: 'assistant' as const, content: '' };
       let calls: ToolCall[] | null = null;
+      let roundHasText = false;
+      if (toolRounds > 0) {
+        progress = setTimeout(() => {
+          if (!roundHasText && !signal.aborted) speak(STILL_WORKING);
+        }, options.progressMs ?? 2500);
+      }
       for await (const event of provider.stream(session.trimmedMessages(options.system), specs, signal)) {
         if (signal.aborted) return;
         if (event.type === 'text') {
+          roundHasText = true;
+          clearTimeout(progress);
           if (assistant.content === '') session.history.push(assistant);
           assistant.content += event.delta;
           firstTokenAt ??= Date.now();
@@ -88,6 +100,7 @@ export async function runTurn(
           outputTokens += event.usage.outputTokens;
         }
       }
+      clearTimeout(progress);
       if (signal.aborted) return;
       if (!calls) break;
       if (toolRounds >= maxToolRounds) {
@@ -115,6 +128,7 @@ export async function runTurn(
     send({ type: 'text', token: '', last: true });
   } finally {
     clearTimeout(filler);
+    clearTimeout(progress);
     log({
       callSid: session.callSid,
       role: session.role,

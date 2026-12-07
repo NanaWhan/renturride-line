@@ -4,6 +4,7 @@ export type FallbackReason = 'rate_limited' | 'server_error' | 'timeout' | 'netw
 
 export interface FallbackOptions {
   firstEventTimeoutMs?: number;
+  secondaryFirstEventTimeoutMs?: number;
   log?: (entry: Record<string, unknown>) => void;
 }
 
@@ -11,6 +12,13 @@ class FirstEventTimeoutError extends Error {
   constructor(ms: number) {
     super(`No first event within ${ms} ms`);
     this.name = 'FirstEventTimeoutError';
+  }
+}
+
+export class BackupTimeoutError extends Error {
+  constructor(provider: string, ms: number) {
+    super(`${provider} gave no first event within ${ms} ms`);
+    this.name = 'BackupTimeoutError';
   }
 }
 
@@ -26,6 +34,7 @@ export function fallbackReason(error: unknown): FallbackReason | null {
 export class FallbackProvider implements LlmProvider {
   readonly name: ProviderName;
   private readonly firstEventTimeoutMs: number;
+  private readonly secondaryFirstEventTimeoutMs: number;
   private readonly log: (entry: Record<string, unknown>) => void;
 
   constructor(
@@ -35,6 +44,7 @@ export class FallbackProvider implements LlmProvider {
   ) {
     this.name = primary.name;
     this.firstEventTimeoutMs = options.firstEventTimeoutMs ?? 4000;
+    this.secondaryFirstEventTimeoutMs = options.secondaryFirstEventTimeoutMs ?? 8000;
     this.log = options.log ?? ((entry) => console.log(JSON.stringify(entry)));
   }
 
@@ -48,7 +58,7 @@ export class FallbackProvider implements LlmProvider {
       const iterator = this.primary.stream(messages, tools, controller.signal)[Symbol.asyncIterator]();
       let first: IteratorResult<StreamEvent>;
       try {
-        first = await this.firstEvent(iterator, controller);
+        first = await this.firstEvent(iterator, controller, this.firstEventTimeoutMs);
       } catch (error) {
         signal.throwIfAborted();
         const reason = fallbackReason(error);
@@ -74,20 +84,25 @@ export class FallbackProvider implements LlmProvider {
   private async firstEvent(
     iterator: AsyncIterator<StreamEvent>,
     controller: AbortController,
+    ms: number,
   ): Promise<IteratorResult<StreamEvent>> {
     const next = iterator.next();
     next.catch(() => undefined);
     let timer: NodeJS.Timeout | undefined;
+    let onAbort: (() => void) | undefined;
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
+        reject(new FirstEventTimeoutError(ms));
         controller.abort();
-        reject(new FirstEventTimeoutError(this.firstEventTimeoutMs));
-      }, this.firstEventTimeoutMs);
+      }, ms);
+      onAbort = () => reject(controller.signal.reason);
+      controller.signal.addEventListener('abort', onAbort, { once: true });
     });
     try {
       return await Promise.race([next, timeout]);
     } finally {
       clearTimeout(timer);
+      controller.signal.removeEventListener('abort', onAbort!);
     }
   }
 
@@ -97,13 +112,37 @@ export class FallbackProvider implements LlmProvider {
     signal: AbortSignal,
     primaryReason: FallbackReason,
   ): AsyncIterable<StreamEvent> {
+    const controller = new AbortController();
+    const forwardAbort = () => controller.abort(signal.reason);
+    signal.addEventListener('abort', forwardAbort, { once: true });
+
     try {
-      yield* this.secondary.stream(messages, tools, signal);
+      const iterator = this.secondary.stream(messages, tools, controller.signal)[Symbol.asyncIterator]();
+      let first: IteratorResult<StreamEvent>;
+      try {
+        first = await this.firstEvent(iterator, controller, this.secondaryFirstEventTimeoutMs);
+      } catch (error) {
+        signal.throwIfAborted();
+        if (!(error instanceof FirstEventTimeoutError)) throw error;
+        const ms = this.secondaryFirstEventTimeoutMs;
+        this.log({ event: 'llm_secondary_timeout', provider: this.secondary.name, ms });
+        throw new BackupTimeoutError(this.secondary.name, ms);
+      }
+
+      if (first.done) return;
+      yield first.value;
+      for (;;) {
+        const next = await iterator.next();
+        if (next.done) return;
+        yield next.value;
+      }
     } catch (error) {
       if (primaryReason === 'rate_limited' && httpStatusOf(error) === 429) {
         throw new QuotaExhaustedError(`${this.primary.name} and ${this.secondary.name} are both rate limited`, { cause: error });
       }
       throw error;
+    } finally {
+      signal.removeEventListener('abort', forwardAbort);
     }
   }
 }

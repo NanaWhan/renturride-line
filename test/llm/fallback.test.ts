@@ -1,17 +1,18 @@
-import { describe, expect, it } from 'vitest';
-import { FallbackProvider } from '../../src/llm/fallback.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BackupTimeoutError, FallbackProvider } from '../../src/llm/fallback.js';
 import { QuotaExhaustedError } from '../../src/llm/types.js';
 import { ScriptedProvider, collect, collectUntilError, done, httpError, type Step } from './fakes.js';
 
 function setup(primarySteps: Step[], secondarySteps: Step[] = [
   { type: 'text', delta: 'from gemini' } as const,
   done,
-]) {
+], secondaryFirstEventTimeoutMs = 8000) {
   const primary = new ScriptedProvider('groq', primarySteps);
   const secondary = new ScriptedProvider('gemini', secondarySteps);
   const logs: unknown[] = [];
   const provider = new FallbackProvider(primary, secondary, {
     firstEventTimeoutMs: 40,
+    secondaryFirstEventTimeoutMs,
     log: (entry) => logs.push(entry),
   });
   return { primary, secondary, logs, provider };
@@ -94,5 +95,100 @@ describe('FallbackProvider', () => {
     const { error } = await collectUntilError(iterable);
     expect(error).toBeDefined();
     expect(secondary.calls).toBe(0);
+  });
+
+  describe('backup time limit', () => {
+    afterEach(() => vi.useRealTimers());
+
+    const limited = (primary: Step[], secondary: Step[], ms = 100) => setup(primary, secondary, ms);
+    const rateLimited = [{ type: 'throw', error: httpError(429) }] satisfies Step[];
+
+    it('throwsBackupTimeoutWhenSecondaryNeverYields', async () => {
+      vi.useFakeTimers();
+      const { provider, secondary, logs } = limited(rateLimited, [{ type: 'wait', ms: 60_000 }, done]);
+      const result = collectUntilError(run(provider));
+      await vi.advanceTimersByTimeAsync(100);
+      const { events, error } = await result;
+      expect(events).toEqual([{ type: 'switched', to: 'gemini' }]);
+      expect(error).toBeInstanceOf(BackupTimeoutError);
+      expect((error as Error).name).toBe('BackupTimeoutError');
+      expect((error as Error).message).toBe('gemini gave no first event within 100 ms');
+      expect(secondary.lastSignal?.aborted).toBe(true);
+      expect(logs.filter((l) => (l as { event: string }).event === 'llm_secondary_timeout')).toEqual([
+        { event: 'llm_secondary_timeout', provider: 'gemini', ms: 100 },
+      ]);
+    });
+
+    it('doesNotTimeOutBeforeTheLimit', async () => {
+      vi.useFakeTimers();
+      const { provider, logs } = setup(rateLimited, [{ type: 'wait', ms: 7000 }, { type: 'text', delta: 'slow gemini' }, done]);
+      const result = collectUntilError(run(provider));
+      await vi.advanceTimersByTimeAsync(40 + 8000);
+      const { events, error } = await result;
+      expect(error).toBeUndefined();
+      expect(events.map((e) => (e.type === 'text' ? e.delta : e.type))).toEqual(['switched', 'slow gemini', 'done']);
+      expect(logs.some((l) => (l as { event: string }).event === 'llm_secondary_timeout')).toBe(false);
+    });
+
+    it('timesOutOnlyTheFirstEventNotTheRestOfTheStream', async () => {
+      const { provider, logs } = limited(rateLimited, [
+        { type: 'text', delta: 'fast start' },
+        { type: 'wait', ms: 300 },
+        { type: 'text', delta: ' slow end' },
+        done,
+      ]);
+      const { events, error } = await collectUntilError(run(provider));
+      expect(error).toBeUndefined();
+      expect(events.map((e) => (e.type === 'text' ? e.delta : e.type))).toEqual(['switched', 'fast start', ' slow end', 'done']);
+      expect(logs.some((l) => (l as { event: string }).event === 'llm_secondary_timeout')).toBe(false);
+    });
+
+    it('usesEightSecondsByDefault', async () => {
+      vi.useFakeTimers();
+      const primary = new ScriptedProvider('groq', rateLimited);
+      const secondary = new ScriptedProvider('gemini', [{ type: 'wait', ms: 60_000 }, done]);
+      const logs: unknown[] = [];
+      const provider = new FallbackProvider(primary, secondary, { log: (entry) => logs.push(entry) });
+      const result = collectUntilError(run(provider));
+      await vi.advanceTimersByTimeAsync(7999);
+      expect(logs.some((l) => (l as { event: string }).event === 'llm_secondary_timeout')).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const { error } = await result;
+      expect(error).toBeInstanceOf(BackupTimeoutError);
+      expect(logs).toContainEqual({ event: 'llm_secondary_timeout', provider: 'gemini', ms: 8000 });
+    });
+
+    it('passesThroughSecondaryServerErrorBeforeTheLimit', async () => {
+      const { provider, logs } = limited(rateLimited, [{ type: 'throw', error: httpError(503) }]);
+      const { error } = await collectUntilError(run(provider));
+      expect(error).not.toBeInstanceOf(BackupTimeoutError);
+      expect(error).toMatchObject({ status: 503 });
+      expect(logs.some((l) => (l as { event: string }).event === 'llm_secondary_timeout')).toBe(false);
+    });
+
+    it('stillThrowsQuotaExhaustedWhenSecondaryIsRateLimitedToo', async () => {
+      const { provider, logs } = limited(rateLimited, [{ type: 'throw', error: httpError(429) }]);
+      const { error } = await collectUntilError(run(provider));
+      expect(error).toBeInstanceOf(QuotaExhaustedError);
+      expect(logs.some((l) => (l as { event: string }).event === 'llm_secondary_timeout')).toBe(false);
+    });
+
+    it('rethrowsTheAbortWithoutTimeoutLogWhenCallerAbortsDuringBackup', async () => {
+      vi.useFakeTimers();
+      const { provider, secondary, logs } = setup(rateLimited, [{ type: 'wait', ms: 60_000 }, done]);
+      const controller = new AbortController();
+      const result = collectUntilError(provider.stream([{ role: 'user', content: 'hi' }], [], controller.signal));
+      await vi.advanceTimersByTimeAsync(40);
+      expect(secondary.calls).toBe(1);
+      const before = vi.getTimerCount();
+      controller.abort();
+      const { error } = await result;
+      expect(error).toBeDefined();
+      expect(error).not.toBeInstanceOf(BackupTimeoutError);
+      expect(secondary.lastSignal?.aborted).toBe(true);
+      expect(vi.getTimerCount()).toBe(before - 1);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(logs.some((l) => (l as { event: string }).event === 'llm_secondary_timeout')).toBe(false);
+    });
   });
 });
