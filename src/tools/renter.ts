@@ -21,7 +21,7 @@ interface RenterState {
   lastSearch?: { start: string; end: string; options: CarOption[] };
   hold?: { bookingId: string; car: string; start: string; end: string; area: string };
   ownerYes: Set<string>;
-  ownerLinkSent: Set<string>;
+  ownerLinkExpiresAt: Map<string, string>;
 }
 
 const states = new WeakMap<CallSession, RenterState>();
@@ -29,7 +29,7 @@ const states = new WeakMap<CallSession, RenterState>();
 function stateOf(session: CallSession): RenterState {
   let state = states.get(session);
   if (!state) {
-    state = { ownerYes: new Set(), ownerLinkSent: new Set() };
+    state = { ownerYes: new Set(), ownerLinkExpiresAt: new Map() };
     states.set(session, state);
   }
   return state;
@@ -282,9 +282,12 @@ function confirmWithOwner(owner: RenterOwnerLink, backend: RenterBackend): ToolR
           area: hold.area,
         });
         if (result.outcome === 'yes') state.ownerYes.add(hold.bookingId);
-        if (result.outcome === 'no_answer' && (await textOwnerLink(backend, hold.bookingId))) {
-          state.ownerLinkSent.add(hold.bookingId);
-          return OWNER_LINK_SENT;
+        if (result.outcome === 'no_answer') {
+          const linkExpiresAt = await textOwnerLink(backend, hold.bookingId);
+          if (linkExpiresAt !== undefined) {
+            state.ownerLinkExpiresAt.set(hold.bookingId, linkExpiresAt);
+            return OWNER_LINK_SENT;
+          }
         }
         return describeOwnerResult(hold.car, result);
       } finally {
@@ -298,11 +301,12 @@ const OWNER_LINK_SENT =
   'The owner did not answer, so I texted them a link to confirm. Offer the caller two choices: pick another car now, or hang up and get a call back as soon as the owner answers (call schedule_callback).';
 const CALLBACK_NEEDS_LINK = 'Error: a call back is only possible after the owner was texted a link.';
 
-async function textOwnerLink(backend: RenterBackend, bookingId: string): Promise<boolean> {
+async function textOwnerLink(backend: RenterBackend, bookingId: string): Promise<string | undefined> {
   try {
-    return (await backend.ownerLink(bookingId)).ok;
+    const result = await backend.ownerLink(bookingId);
+    return result.ok ? result.value.linkExpiresAt : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -326,10 +330,11 @@ function scheduleCallback(owner: RenterOwnerLink): ToolRegistry[string] {
 function bookCallback(owner: RenterOwnerLink, session: CallSession): string {
   const state = stateOf(session);
   const hold = state.hold;
-  if (!hold || !state.ownerLinkSent.has(hold.bookingId)) return CALLBACK_NEEDS_LINK;
+  const linkExpiresAt = hold ? state.ownerLinkExpiresAt.get(hold.bookingId) : undefined;
+  if (!hold || linkExpiresAt === undefined) return CALLBACK_NEEDS_LINK;
   const target = callbackTarget(session);
   if (!target) return "Error: I can't call this caller back; their number is unknown.";
-  const scheduled = owner.coordinator.scheduleCallback(hold.bookingId, target);
+  const scheduled = owner.coordinator.scheduleCallback(hold.bookingId, target, linkExpiresAt);
   if (scheduled === 'unknown') return 'Error: that request is no longer open. Offer another car.';
   if (scheduled === 'answered_yes') {
     return `The owner already confirmed the ${hold.car}, and the payment link was texted to the caller. Tell the caller.`;

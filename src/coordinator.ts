@@ -33,6 +33,7 @@ export interface CoordinatorDeps {
   simulatedYesMs?: number;
   forgetAfterMs?: number;
   retryDelayMs?: number;
+  now?: () => number;
 }
 
 interface Entry {
@@ -46,6 +47,7 @@ interface Entry {
   final: boolean;
   callback: Callback | undefined;
   timer: ReturnType<typeof setTimeout> | undefined;
+  expiryTimer: ReturnType<typeof setTimeout> | undefined;
 }
 
 export type CallbackKind = 'yes' | 'no' | 'expired' | 'link_failed';
@@ -59,6 +61,7 @@ export interface Callback {
 export type LinkAnswerStatus = 'called_back' | 'no_callback' | 'failed';
 
 export const DEFAULT_OWNER_TIMEOUT_MS = 60000;
+export const LINK_EXPIRY_GRACE_MS = 30_000;
 export type ScheduleCallbackResult = 'scheduled' | 'unknown' | 'answered_yes' | 'answered_no';
 export const SIMULATED_OWNER_TARGET = 'simulated';
 
@@ -90,6 +93,7 @@ export class Coordinator {
       final: false,
       callback: undefined,
       timer: undefined,
+      expiryTimer: undefined,
     };
     this.entries.set(request.bookingId, entry);
 
@@ -172,7 +176,10 @@ export class Coordinator {
     entry.settle(result);
     if (result.outcome !== 'no_answer' && !renterWasWaiting) {
       if (entry.callback) {
-        if (!entry.callback.kind) await this.callBackRenter(bookingId, entry.callback, result.outcome);
+        if (!entry.callback.kind) {
+          this.clearExpiryTimer(entry);
+          await this.callBackRenter(bookingId, entry.callback, result.outcome);
+        }
       } else if (result.outcome === 'yes') {
         await this.sendLinkDirectly(bookingId);
       }
@@ -180,12 +187,42 @@ export class Coordinator {
     return { status: 'recorded' };
   }
 
-  scheduleCallback(bookingId: string, target: string): ScheduleCallbackResult {
+  scheduleCallback(bookingId: string, target: string, linkExpiresAt?: string): ScheduleCallbackResult {
     const entry = this.entries.get(bookingId);
     if (!entry) return 'unknown';
     if (entry.final && entry.answered) return `answered_${entry.answered}`;
-    entry.callback ??= { target, car: entry.request.car };
+    if (!entry.callback) {
+      entry.callback = { target, car: entry.request.car };
+      this.startExpiryTimer(bookingId, entry, linkExpiresAt);
+    }
     return 'scheduled';
+  }
+
+  private startExpiryTimer(bookingId: string, entry: Entry, linkExpiresAt: string | undefined): void {
+    const expiresAt = linkExpiresAt === undefined ? Number.NaN : Date.parse(linkExpiresAt);
+    if (Number.isNaN(expiresAt)) {
+      this.deps.log({ event: 'callback_no_expiry', bookingId });
+      return;
+    }
+    const delay = Math.max(0, expiresAt - (this.deps.now ?? Date.now)()) + LINK_EXPIRY_GRACE_MS;
+    entry.expiryTimer = setTimeout(() => {
+      entry.expiryTimer = undefined;
+      void this.callBackExpired(bookingId, entry);
+    }, delay);
+  }
+
+  private clearExpiryTimer(entry: Entry): void {
+    if (entry.expiryTimer) clearTimeout(entry.expiryTimer);
+    entry.expiryTimer = undefined;
+  }
+
+  private async callBackExpired(bookingId: string, entry: Entry): Promise<LinkAnswerStatus> {
+    const callback = entry.callback;
+    if (!callback || callback.kind) return 'no_callback';
+    entry.final = true;
+    entry.settle({ outcome: 'no_answer' });
+    this.deps.log({ event: 'renter_callback_expired', bookingId });
+    return this.callBackRenter(bookingId, callback, 'expired');
   }
 
   callbackFor(bookingId: string): Callback | undefined {
@@ -196,6 +233,7 @@ export class Coordinator {
     const entry = this.entries.get(bookingId);
     const callback = entry?.callback;
     if (!entry || !callback || callback.kind) return 'no_callback';
+    this.clearExpiryTimer(entry);
     entry.final = true;
     entry.answered = outcome;
     entry.settle({ outcome });
@@ -216,7 +254,7 @@ export class Coordinator {
     return this.ownerCalls.get(callSid);
   }
 
-  private async callBackRenter(bookingId: string, callback: Callback, outcome: 'yes' | 'no'): Promise<LinkAnswerStatus> {
+  private async callBackRenter(bookingId: string, callback: Callback, outcome: 'yes' | 'no' | 'expired'): Promise<LinkAnswerStatus> {
     callback.kind = outcome;
     let kind: CallbackKind = outcome;
     if (outcome === 'yes') {
@@ -260,6 +298,10 @@ export class Coordinator {
   private forget(bookingId: string): void {
     const entry = this.entries.get(bookingId);
     if (entry?.timer) clearTimeout(entry.timer);
+    if (entry) {
+      this.clearExpiryTimer(entry);
+      if (entry.callback && !entry.callback.kind) void this.callBackExpired(bookingId, entry);
+    }
     this.entries.delete(bookingId);
     for (const [callSid, id] of this.ownerCalls) if (id === bookingId) this.ownerCalls.delete(callSid);
   }

@@ -279,13 +279,16 @@ describe('renter tools', () => {
 function fakeOwner(result: WaitResult | (() => Promise<WaitResult>), scheduled: ScheduleCallbackResult = 'scheduled') {
   const requests: { req: OwnerRequest; timeoutMs: number | undefined }[] = [];
   const callbacks: { bookingId: string; target: string }[] = [];
+  const expiries: (string | undefined)[] = [];
   return {
     requests,
     callbacks,
+    expiries,
     owner: {
       coordinator: {
-        scheduleCallback: (bookingId: string, target: string) => {
+        scheduleCallback: (bookingId: string, target: string, linkExpiresAt?: string) => {
           callbacks.push({ bookingId, target });
+          expiries.push(linkExpiresAt);
           return scheduled;
         },
         requestOwnerAnswer: (req: OwnerRequest, timeoutMs?: number) => {
@@ -396,6 +399,29 @@ describe('confirm_with_owner', () => {
     expect(f.callbacks).toEqual([{ bookingId: 'b1', target: '+233244123456' }]);
     expect(text).toBe("Call back booked. Say: I'll call you back as soon as the owner answers. Goodbye.");
     expect(s.endRequested).toBe(true);
+  });
+
+  it('scheduleCallbackPassesTheLinkExpiryFromTheOwnerLink', async () => {
+    const f = fakeOwner({ outcome: 'no_answer' });
+    const b = fakeBackend({ ownerLink: async () => ({ ok: true, value: { linkExpiresAt: '2026-12-07T11:45:00Z' } }) });
+    const { tools, s } = await held(f.owner, b.backend);
+    await tools.confirm_with_owner!.run({}, s, ctx().ctx);
+    await tools.schedule_callback!.run({}, s);
+    expect(f.expiries).toEqual(['2026-12-07T11:45:00Z']);
+  });
+
+  it('scheduleCallbackAfterAThrownOwnerLinkStillNeedsTheLink', async () => {
+    const f = fakeOwner({ outcome: 'no_answer' });
+    const b = fakeBackend({
+      ownerLink: async () => {
+        throw new Error('Backend returned 502');
+      },
+    });
+    const { tools, s } = await held(f.owner, b.backend);
+    await tools.confirm_with_owner!.run({}, s, ctx().ctx);
+    expect(await tools.schedule_callback!.run({}, s)).toBe('Error: a call back is only possible after the owner was texted a link.');
+    expect(f.callbacks).toEqual([]);
+    expect(f.expiries).toEqual([]);
   });
 
   it('holdGoneTellsTheModelTheHoldIsNoLongerActive', async () => {

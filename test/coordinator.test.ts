@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BackendError, type OwnerAnswerBody, type Result } from '../src/backend/client.js';
-import { Coordinator, DEFAULT_OWNER_TIMEOUT_MS, type CoordinatorBackend, type OwnerRequest } from '../src/coordinator.js';
+import {
+  Coordinator,
+  DEFAULT_OWNER_TIMEOUT_MS,
+  LINK_EXPIRY_GRACE_MS,
+  type CoordinatorBackend,
+  type OwnerRequest,
+} from '../src/coordinator.js';
 
 interface Calls {
   ownerAnswer: { bookingId: string; body: OwnerAnswerBody }[];
@@ -17,6 +23,7 @@ function setup(
     renterDialler?: boolean;
     renterCallError?: string;
     paymentLinkRefused?: boolean;
+    now?: () => number;
   } = {},
 ) {
   const calls: Calls = { ownerAnswer: [], paymentLink: [], placed: [], renterCalls: [] };
@@ -51,6 +58,7 @@ function setup(
         }
       : {}),
     log: (e) => events.push(e),
+    ...(options.now ? { now: options.now } : {}),
   });
   return { coordinator, calls, events };
 }
@@ -471,6 +479,167 @@ describe('Coordinator', () => {
       await expect(answer).resolves.toEqual({ outcome: 'yes' });
       expect(calls.paymentLink).toEqual([]);
       expect(calls.renterCalls).toEqual([]);
+    });
+  });
+
+  describe('an owner link that expires', () => {
+    const CALLER = '+233244123456';
+    const MINUTE = 60_000;
+
+    async function pending(options: Parameters<typeof setup>[0] = {}) {
+      const made = setup({ renterDialler: true, ...options });
+      void made.coordinator.requestOwnerAnswer(request(), 30000);
+      await vi.advanceTimersByTimeAsync(30000);
+      return made;
+    }
+
+    const inMinutes = (minutes: number) => new Date(Date.now() + minutes * MINUTE).toISOString();
+
+    it('callsTheRenterBackAsExpiredAfterTheGraceAndAsksForNoPaymentLink', async () => {
+      const { coordinator, calls, events } = await pending();
+      expect(coordinator.scheduleCallback('b1', CALLER, inMinutes(5))).toBe('scheduled');
+      await vi.advanceTimersByTimeAsync(5 * MINUTE + LINK_EXPIRY_GRACE_MS - 1);
+      expect(calls.renterCalls).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calls.renterCalls).toEqual([{ target: CALLER, bookingId: 'b1', kind: 'expired' }]);
+      expect(calls.paymentLink).toEqual([]);
+      expect(events).toContainEqual({ event: 'renter_callback_expired', bookingId: 'b1' });
+      await vi.advanceTimersByTimeAsync(30 * MINUTE);
+      expect(calls.renterCalls).toHaveLength(1);
+    });
+
+    it('theGraceIs30Seconds', () => {
+      expect(LINK_EXPIRY_GRACE_MS).toBe(30_000);
+    });
+
+    it('usesTheInjectedClockForTheDelay', async () => {
+      vi.setSystemTime(new Date('2030-01-01T00:00:00Z'));
+      const { coordinator, calls } = await pending({ now: () => Date.parse('2026-12-07T10:00:00Z') });
+      coordinator.scheduleCallback('b1', CALLER, '2026-12-07T10:05:00Z');
+      await vi.advanceTimersByTimeAsync(5 * MINUTE + LINK_EXPIRY_GRACE_MS - 1);
+      expect(calls.renterCalls).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calls.renterCalls).toHaveLength(1);
+    });
+
+    it('aYesOnTheLinkBeforeExpiryCallsOnceAndTheTimerAddsNothing', async () => {
+      const { coordinator, calls } = await pending();
+      coordinator.scheduleCallback('b1', CALLER, inMinutes(5));
+      expect(await coordinator.onLinkAnswer('b1', 'yes')).toBe('called_back');
+      await vi.advanceTimersByTimeAsync(10 * MINUTE);
+      expect(calls.renterCalls).toEqual([{ target: CALLER, bookingId: 'b1', kind: 'yes' }]);
+      expect(calls.paymentLink).toEqual(['b1']);
+    });
+
+    it('aLinkAnswerClearsTheExpiryTimer', async () => {
+      const { coordinator } = await pending();
+      const before = vi.getTimerCount();
+      coordinator.scheduleCallback('b1', CALLER, inMinutes(5));
+      expect(vi.getTimerCount()).toBe(before + 1);
+      await coordinator.onLinkAnswer('b1', 'no');
+      expect(vi.getTimerCount()).toBe(before);
+    });
+
+    it('aLinkAnswerAfterTheExpiryCallIsNoCallbackWithNoSecondCallOrLink', async () => {
+      const { coordinator, calls } = await pending();
+      coordinator.scheduleCallback('b1', CALLER, inMinutes(5));
+      await vi.advanceTimersByTimeAsync(5 * MINUTE + LINK_EXPIRY_GRACE_MS);
+      expect(await coordinator.onLinkAnswer('b1', 'yes')).toBe('no_callback');
+      expect(calls.renterCalls).toEqual([{ target: CALLER, bookingId: 'b1', kind: 'expired' }]);
+      expect(calls.paymentLink).toEqual([]);
+    });
+
+    it('aLateYesOnThePhoneBeforeExpiryCallsOnceAndClearsTheTimer', async () => {
+      const { coordinator, calls } = await pending();
+      const before = vi.getTimerCount();
+      coordinator.scheduleCallback('b1', CALLER, inMinutes(5));
+      expect(await coordinator.resolve('b1', { outcome: 'yes' })).toEqual({ status: 'recorded' });
+      expect(vi.getTimerCount()).toBe(before);
+      await vi.advanceTimersByTimeAsync(10 * MINUTE);
+      expect(calls.renterCalls).toEqual([{ target: CALLER, bookingId: 'b1', kind: 'yes' }]);
+      expect(calls.paymentLink).toEqual(['b1']);
+    });
+
+    it('anExpiryInThePastCallsBackOnlyAfterTheGrace', async () => {
+      const { coordinator, calls } = await pending();
+      coordinator.scheduleCallback('b1', CALLER, inMinutes(-10));
+      await vi.advanceTimersByTimeAsync(LINK_EXPIRY_GRACE_MS - 1);
+      expect(calls.renterCalls).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calls.renterCalls).toEqual([{ target: CALLER, bookingId: 'b1', kind: 'expired' }]);
+    });
+
+    it.each([[undefined], ['not a date'], ['']])('startsNoTimerForTheExpiry %j and logsItOnce', async (expiry) => {
+      const { coordinator, calls, events } = await pending();
+      const before = vi.getTimerCount();
+      coordinator.scheduleCallback('b1', CALLER, expiry);
+      coordinator.scheduleCallback('b1', CALLER, expiry);
+      expect(vi.getTimerCount()).toBe(before);
+      await vi.advanceTimersByTimeAsync(60 * MINUTE);
+      expect(calls.renterCalls).toEqual([]);
+      expect(events.filter((e) => e.event === 'callback_no_expiry')).toEqual([{ event: 'callback_no_expiry', bookingId: 'b1' }]);
+      expect(coordinator.callbackFor('b1')?.kind).toBeUndefined();
+    });
+
+    it('bookingTwiceKeepsOneTimerFromTheFirstExpiry', async () => {
+      const { coordinator, calls } = await pending();
+      const before = vi.getTimerCount();
+      coordinator.scheduleCallback('b1', CALLER, inMinutes(5));
+      coordinator.scheduleCallback('b1', CALLER, inMinutes(1));
+      expect(vi.getTimerCount()).toBe(before + 1);
+      await vi.advanceTimersByTimeAsync(MINUTE + LINK_EXPIRY_GRACE_MS);
+      expect(calls.renterCalls).toEqual([]);
+      await vi.advanceTimersByTimeAsync(4 * MINUTE);
+      expect(calls.renterCalls).toHaveLength(1);
+    });
+
+    it('anAlreadyAnsweredBookingStartsNoTimer', async () => {
+      const { coordinator, calls } = await pending();
+      await coordinator.resolve('b1', { outcome: 'yes' });
+      const before = vi.getTimerCount();
+      expect(coordinator.scheduleCallback('b1', CALLER, inMinutes(5))).toBe('answered_yes');
+      expect(vi.getTimerCount()).toBe(before);
+      await vi.advanceTimersByTimeAsync(10 * MINUTE);
+      expect(calls.renterCalls).toEqual([]);
+    });
+
+    it('forgettingAPendingCallbackPlacesTheExpiredCallOnce', async () => {
+      const { coordinator, calls } = await pending();
+      coordinator.scheduleCallback('b1', CALLER, inMinutes(5 * 60));
+      await vi.advanceTimersByTimeAsync(2 * 60 * MINUTE);
+      expect(calls.renterCalls).toEqual([{ target: CALLER, bookingId: 'b1', kind: 'expired' }]);
+      expect(calls.paymentLink).toEqual([]);
+      expect(coordinator.callbackFor('b1')).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(5 * 60 * MINUTE);
+      expect(calls.renterCalls).toHaveLength(1);
+    });
+
+    it('forgettingAHandledCallbackPlacesNothingMore', async () => {
+      const { coordinator, calls } = await pending();
+      coordinator.scheduleCallback('b1', CALLER, inMinutes(5 * 60));
+      await coordinator.onLinkAnswer('b1', 'no');
+      await vi.advanceTimersByTimeAsync(2 * 60 * MINUTE);
+      expect(calls.renterCalls).toEqual([{ target: CALLER, bookingId: 'b1', kind: 'no' }]);
+    });
+
+    it('forgettingWithNoCallbackBookedPlacesNothing', async () => {
+      const { calls } = await pending();
+      await vi.advanceTimersByTimeAsync(2 * 60 * MINUTE);
+      expect(calls.renterCalls).toEqual([]);
+    });
+
+    it('aFailedExpiryCallIsLoggedAndDoesNotThrowOutOfTheTimer', async () => {
+      const { coordinator, events } = await pending({ renterCallError: 'Twilio said no' });
+      coordinator.scheduleCallback('b1', CALLER, inMinutes(1));
+      await vi.advanceTimersByTimeAsync(MINUTE + LINK_EXPIRY_GRACE_MS);
+      expect(events).toContainEqual({ event: 'renter_callback_failed', bookingId: 'b1', message: 'Twilio said no' });
+    });
+
+    it('withoutARenterDiallerTheExpiryIsLoggedAsFailed', async () => {
+      const { coordinator, events } = await pending({ renterDialler: false });
+      coordinator.scheduleCallback('b1', CALLER, inMinutes(1));
+      await vi.advanceTimersByTimeAsync(MINUTE + LINK_EXPIRY_GRACE_MS);
+      expect(events).toContainEqual({ event: 'renter_callback_failed', bookingId: 'b1', message: 'no renter dialler configured' });
     });
   });
 
