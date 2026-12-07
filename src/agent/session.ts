@@ -9,6 +9,8 @@ export class CallSession {
   facts: Record<string, string> = {};
   turn = 0;
   endRequested = false;
+  toolHoldingTurn = false;
+  queuedPrompt: string | undefined;
   private controller: AbortController | null = null;
 
   constructor(

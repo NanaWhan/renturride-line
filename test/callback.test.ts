@@ -12,13 +12,14 @@ const cfg = testConfig();
 
 type Link = Result<{ paymentLink: string; expiresAt: string }>;
 
-async function setup(options: { schedule?: boolean; link?: Link } = {}) {
+async function setup(options: { schedule?: boolean; link?: Link | 'throw' } = {}) {
   const order: string[] = [];
   const coordinator = new Coordinator({
     backend: {
       ownerAnswer: async (_id, body) => ({ ok: true, value: { holdStatus: body.outcome === 'no_answer' ? 'waiting' : 'owner_confirmed' } }),
       paymentLink: async (id) => {
         order.push(`link:${id}`);
+        if (options.link === 'throw') throw new Error('Backend returned 502');
         return options.link ?? { ok: true, value: { paymentLink: 'https://pay.test/x', expiresAt: '2026-12-11T10:30:00Z' } };
       },
     },
@@ -132,7 +133,21 @@ describe('POST /backend/owner-answer', () => {
     open = app;
     await postAnswer(app, yes);
     expect(order).toEqual(['link:b1', 'call:+233244123456:b1']);
-    expect((await callbackTwiml(app, 'b1')).body).toContain('your hold on the Toyota Corolla 2019 ran out before the owner answered');
+    const body = (await callbackTwiml(app, 'b1')).body;
+    expect(body).toContain('your hold on the Toyota Corolla 2019 ran out before the owner answered');
+    expect(body).not.toContain('couldn&apos;t send the payment link');
+  });
+
+  it('linkThatThrowsGivesCallThisNumberAgainCallback', async () => {
+    const { app, order } = await setup({ link: 'throw' });
+    open = app;
+    expect((await postAnswer(app, yes)).statusCode).toBe(204);
+    expect(order).toEqual(['link:b1', 'call:+233244123456:b1']);
+    const body = (await callbackTwiml(app, 'b1')).body;
+    expect(body).toContain(
+      'Good news, the owner confirmed your Toyota Corolla 2019, but I couldn&apos;t send the payment link just now. Please call this number again and I&apos;ll send it.',
+    );
+    expect(body).not.toContain('ran out before the owner answered');
   });
 
   it('noCallbackScheduledDoesNothing', async () => {

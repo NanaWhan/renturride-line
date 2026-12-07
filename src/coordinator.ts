@@ -2,6 +2,8 @@ import type { BackendClient } from './backend/client.js';
 
 export type OwnerResult = { outcome: 'yes' } | { outcome: 'no'; busyUntil?: string } | { outcome: 'no_answer' };
 
+export type WaitResult = OwnerResult | { outcome: 'hold_gone' } | { outcome: 'not_recorded' };
+
 export interface OwnerRequest {
   bookingId: string;
   renterCallSid: string;
@@ -25,13 +27,15 @@ export interface CoordinatorDeps {
   log(entry: Record<string, unknown>): void;
   simulatedYesMs?: number;
   forgetAfterMs?: number;
+  retryDelayMs?: number;
 }
 
 interface Entry {
   request: OwnerRequest;
-  waiting: Promise<OwnerResult>;
-  settle(result: OwnerResult): void;
-  settled: OwnerResult | undefined;
+  waiting: Promise<WaitResult>;
+  settle(result: WaitResult): void;
+  settled: WaitResult | undefined;
+  answered: 'yes' | 'no' | undefined;
   renterGone: boolean;
   noAnswerRecorded: boolean;
   final: boolean;
@@ -39,7 +43,7 @@ interface Entry {
   timer: ReturnType<typeof setTimeout> | undefined;
 }
 
-export type CallbackKind = 'yes' | 'no' | 'expired';
+export type CallbackKind = 'yes' | 'no' | 'expired' | 'link_failed';
 
 export interface Callback {
   target: string;
@@ -49,7 +53,8 @@ export interface Callback {
 
 export type LinkAnswerStatus = 'called_back' | 'no_callback' | 'failed';
 
-export const DEFAULT_OWNER_TIMEOUT_MS = 30000;
+export const DEFAULT_OWNER_TIMEOUT_MS = 60000;
+export type ScheduleCallbackResult = 'scheduled' | 'unknown' | 'answered_yes' | 'answered_no';
 export const SIMULATED_OWNER_TARGET = 'simulated';
 
 export class Coordinator {
@@ -58,16 +63,17 @@ export class Coordinator {
 
   constructor(private readonly deps: CoordinatorDeps) {}
 
-  requestOwnerAnswer(request: OwnerRequest, timeoutMs = DEFAULT_OWNER_TIMEOUT_MS): Promise<OwnerResult> {
+  requestOwnerAnswer(request: OwnerRequest, timeoutMs = DEFAULT_OWNER_TIMEOUT_MS): Promise<WaitResult> {
     const existing = this.entries.get(request.bookingId);
     if (existing) return existing.waiting;
 
-    let settleWaiting: (result: OwnerResult) => void = () => undefined;
-    const waiting = new Promise<OwnerResult>((resolve) => (settleWaiting = resolve));
+    let settleWaiting: (result: WaitResult) => void = () => undefined;
+    const waiting = new Promise<WaitResult>((resolve) => (settleWaiting = resolve));
     const entry: Entry = {
       request,
       waiting,
       settled: undefined,
+      answered: undefined,
       settle: (result) => {
         if (entry.settled) return;
         entry.settled = result;
@@ -118,41 +124,57 @@ export class Coordinator {
     if (result.outcome === 'no_answer') entry.noAnswerRecorded = true;
     else entry.final = true;
 
+    const body = {
+      outcome: result.outcome,
+      channel: 'call' as const,
+      ...(result.outcome === 'no' && result.busyUntil ? { busyUntil: result.busyUntil } : {}),
+    };
+    const attempts = result.outcome === 'no_answer' ? 1 : 2;
     let recorded;
-    try {
-      recorded = await this.deps.backend.ownerAnswer(bookingId, {
-        outcome: result.outcome,
-        channel: 'call',
-        ...(result.outcome === 'no' && result.busyUntil ? { busyUntil: result.busyUntil } : {}),
-      });
-    } catch (error) {
-      if (result.outcome === 'no_answer') entry.noAnswerRecorded = false;
-      else entry.final = false;
-      this.deps.log({
-        event: 'owner_answer_failed',
-        bookingId,
-        outcome: result.outcome,
-        message: error instanceof Error ? error.message : String(error),
-      });
-      return { status: 'failed' };
+    for (let attempt = 1; ; attempt++) {
+      try {
+        recorded = await this.deps.backend.ownerAnswer(bookingId, body);
+        break;
+      } catch (error) {
+        this.deps.log({
+          event: 'owner_answer_failed',
+          bookingId,
+          outcome: result.outcome,
+          attempt,
+          message: error instanceof Error ? error.message : String(error),
+        });
+        if (attempt < attempts) {
+          await new Promise((wake) => setTimeout(wake, this.deps.retryDelayMs ?? 1000));
+          continue;
+        }
+        if (result.outcome === 'no_answer') entry.noAnswerRecorded = false;
+        else {
+          entry.final = false;
+          entry.settle({ outcome: 'not_recorded' });
+        }
+        return { status: 'failed' };
+      }
     }
     if (!recorded.ok) {
       this.deps.log({ event: 'owner_answer_refused', bookingId, outcome: result.outcome, code: recorded.code });
       entry.final = true;
+      entry.settle({ outcome: 'hold_gone' });
       return { status: 'moved_on' };
     }
 
+    if (result.outcome !== 'no_answer') entry.answered = result.outcome;
     const renterWasWaiting = !entry.settled && !entry.renterGone;
     entry.settle(result);
     if (result.outcome === 'yes' && !renterWasWaiting) await this.sendLinkDirectly(bookingId);
     return { status: 'recorded' };
   }
 
-  scheduleCallback(bookingId: string, target: string): boolean {
+  scheduleCallback(bookingId: string, target: string): ScheduleCallbackResult {
     const entry = this.entries.get(bookingId);
-    if (!entry) return false;
+    if (!entry) return 'unknown';
+    if (entry.final && entry.answered) return `answered_${entry.answered}`;
     entry.callback ??= { target, car: entry.request.car };
-    return true;
+    return 'scheduled';
   }
 
   callbackFor(bookingId: string): Callback | undefined {
@@ -164,6 +186,7 @@ export class Coordinator {
     const callback = entry?.callback;
     if (!entry || !callback || callback.kind) return 'no_callback';
     entry.final = true;
+    entry.answered = outcome;
     entry.settle({ outcome });
 
     let kind: CallbackKind = outcome;
@@ -175,7 +198,7 @@ export class Coordinator {
           this.deps.log({ event: 'payment_link_refused', bookingId, code: link.code });
         }
       } catch (error) {
-        kind = 'expired';
+        kind = 'link_failed';
         this.deps.log({ event: 'payment_link_failed', bookingId, message: error instanceof Error ? error.message : String(error) });
       }
     }

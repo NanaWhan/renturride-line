@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import twilio from 'twilio';
 import { describe, expect, it, vi } from 'vitest';
-import { handleRelaySocket, MAX_LENGTH_GOODBYE, type RelayDeps } from '../src/relay.js';
+import { handleRelaySocket, HOLD_ON, MAX_LENGTH_GOODBYE, type RelayDeps } from '../src/relay.js';
 import { buildServer } from '../src/server.js';
 import type { ChatMessage, LlmProvider, StreamEvent, ToolSpec } from '../src/llm/types.js';
 import { ReplayProvider } from '../src/llm/replay.js';
@@ -339,6 +339,178 @@ describe('relay hooks for owner calls', () => {
     socket.receive(setupMsg('renter'));
     socket.emit('close');
     expect(closed).toEqual(['renter:CA1']);
+  });
+});
+
+class CallLog implements LlmProvider {
+  readonly name = 'replay' as const;
+  seen: ChatMessage[][] = [];
+  constructor(private readonly script: StreamEvent[][]) {}
+  async *stream(messages: ChatMessage[], _t: ToolSpec[], _s: AbortSignal): AsyncIterable<StreamEvent> {
+    this.seen.push(messages);
+    yield* this.script[this.seen.length - 1] ?? [];
+  }
+}
+
+function gate<T>() {
+  let open: (value: T) => void = () => undefined;
+  const promise = new Promise<T>((resolve) => (open = resolve));
+  return { promise, open };
+}
+
+const toolCall = (name: string): StreamEvent[] => [{ type: 'tool_calls', calls: [{ id: 'c1', name, args: {} }] }, done];
+const say = (text: string): StreamEvent[] => [{ type: 'text', delta: text }, done];
+
+function waitingFor(name: string, holdsTurn: boolean) {
+  const result = gate<string>();
+  let started = 0;
+  const tools = {
+    [name]: {
+      spec: { name, description: 'waits', parameters: { type: 'object' } },
+      ...(holdsTurn ? { holdsTurn: true } : {}),
+      run: async () => {
+        started++;
+        return result.promise;
+      },
+    },
+  };
+  return { tools, release: result.open, started: () => started };
+}
+
+describe('caller speech while confirm_with_owner waits', () => {
+  const lastMessage = (provider: CallLog, call: number) => provider.seen[call]?.at(-1);
+
+  it('queuesThePromptSaysHoldOnOnceAndStillDeliversTheOwnerAnswer', async () => {
+    const socket = new FakeSocket();
+    const provider = new CallLog([toolCall('confirm_with_owner'), say('Great, the owner said yes.'), say('Yes, I am here.')]);
+    const wait = waitingFor('confirm_with_owner', true);
+    const relay = handleRelaySocket(socket, { ...deps(provider), toolsFor: () => wait.tools });
+    socket.receive(setupMsg('renter'));
+    socket.receive(prompt('book it'));
+    await vi.waitFor(() => expect(wait.started()).toBe(1));
+    socket.receive(prompt('hello?'));
+    expect(socket.sent).toEqual([{ type: 'text', token: HOLD_ON, last: true }]);
+    expect(provider.seen).toHaveLength(1);
+    expect(relay.session()?.history).toEqual([{ role: 'user', content: 'book it' }, expect.objectContaining({ role: 'assistant' })]);
+    wait.release('The owner confirmed the car is free.');
+    await vi.waitFor(() => expect(provider.seen).toHaveLength(3));
+    await vi.waitFor(() => expect(socket.sent.at(-1)).toEqual({ type: 'text', token: '', last: true }));
+    expect(provider.seen[1]?.at(-1)).toEqual({
+      role: 'tool',
+      toolCallId: 'c1',
+      name: 'confirm_with_owner',
+      content: 'The owner confirmed the car is free.',
+    });
+    expect(lastMessage(provider, 2)).toEqual({ role: 'user', content: 'hello?' });
+    expect(socket.tokens()).toBe(`${HOLD_ON}Great, the owner said yes.Yes, I am here.`);
+    expect(socket.sent.filter((m) => m.token === HOLD_ON)).toHaveLength(1);
+    expect(relay.session()?.queuedPrompt).toBeUndefined();
+    expect(relay.session()?.toolHoldingTurn).toBe(false);
+  });
+
+  it('joinsTwoPromptsIntoOneTurnWithOneHoldOn', async () => {
+    const socket = new FakeSocket();
+    const provider = new CallLog([toolCall('confirm_with_owner'), say('Done.'), say('Here.')]);
+    const wait = waitingFor('confirm_with_owner', true);
+    handleRelaySocket(socket, { ...deps(provider), toolsFor: () => wait.tools });
+    socket.receive(setupMsg('renter'));
+    socket.receive(prompt('book it'));
+    await vi.waitFor(() => expect(wait.started()).toBe(1));
+    socket.receive(prompt('hello?'));
+    socket.receive(prompt('are you there?'));
+    expect(socket.sent.filter((m) => m.token === HOLD_ON)).toHaveLength(1);
+    wait.release('ok');
+    await vi.waitFor(() => expect(provider.seen).toHaveLength(3));
+    expect(lastMessage(provider, 2)).toEqual({ role: 'user', content: 'hello? are you there?' });
+  });
+
+  it('anInterruptDuringTheWaitDoesNotAbortTheTurn', async () => {
+    const socket = new FakeSocket();
+    const provider = new CallLog([say('Which dates?'), toolCall('confirm_with_owner'), say('Great, the owner said yes.')]);
+    const wait = waitingFor('confirm_with_owner', true);
+    const relay = handleRelaySocket(socket, { ...deps(provider), toolsFor: () => wait.tools });
+    socket.receive(setupMsg('renter'));
+    socket.receive(prompt('hi'));
+    await vi.waitFor(() => expect(relay.session()?.history).toContainEqual({ role: 'assistant', content: 'Which dates?' }));
+    socket.receive(prompt('book it'));
+    await vi.waitFor(() => expect(wait.started()).toBe(1));
+    socket.receive({ type: 'interrupt', utteranceUntilInterrupt: '' });
+    wait.release('The owner confirmed the car is free.');
+    await vi.waitFor(() => expect(provider.seen).toHaveLength(3));
+    expect(provider.seen[2]?.at(-1)).toMatchObject({ role: 'tool', content: 'The owner confirmed the car is free.' });
+    expect(relay.session()?.history).toContainEqual({ role: 'assistant', content: 'Which dates?' });
+  });
+
+  it('dtmfDuringTheWaitIsQueuedWithoutAbortingTheTurn', async () => {
+    const socket = new FakeSocket();
+    const provider = new CallLog([toolCall('confirm_with_owner'), say('Done.'), say('Noted.')]);
+    const wait = waitingFor('confirm_with_owner', true);
+    const relay = handleRelaySocket(socket, { ...deps(provider), toolsFor: () => wait.tools });
+    socket.receive(setupMsg('renter'));
+    socket.receive(prompt('book it'));
+    await vi.waitFor(() => expect(wait.started()).toBe(1));
+    socket.receive({ type: 'dtmf', digit: '5' });
+    expect(socket.sent).toEqual([{ type: 'text', token: HOLD_ON, last: true }]);
+    expect(relay.session()?.queuedPrompt).toBe('The caller pressed 5.');
+    wait.release('ok');
+    await vi.waitFor(() => expect(provider.seen).toHaveLength(3));
+    expect(provider.seen[1]?.at(-1)).toMatchObject({ role: 'tool', content: 'ok' });
+    expect(lastMessage(provider, 2)).toEqual({ role: 'user', content: 'The caller pressed 5.' });
+  });
+
+  it('aPromptDuringAnOrdinaryToolStillAbortsTheTurn', async () => {
+    const socket = new FakeSocket();
+    const provider = new CallLog([toolCall('search_cars'), say('new answer')]);
+    const wait = waitingFor('search_cars', false);
+    handleRelaySocket(socket, { ...deps(provider), toolsFor: () => wait.tools });
+    socket.receive(setupMsg('renter'));
+    socket.receive(prompt('find a car'));
+    await vi.waitFor(() => expect(wait.started()).toBe(1));
+    socket.receive(prompt('actually, something else'));
+    await vi.waitFor(() => expect(provider.seen).toHaveLength(2));
+    wait.release('late result');
+    await vi.waitFor(() => expect(socket.sent.at(-1)).toEqual({ type: 'text', token: '', last: true }));
+    expect(socket.tokens()).toBe('new answer');
+    expect(socket.sent.some((m) => m.token === HOLD_ON)).toBe(false);
+  });
+
+  it('aQueuedPromptDoesNotRunAfterTheCallClosed', async () => {
+    const socket = new FakeSocket();
+    const provider = new CallLog([toolCall('confirm_with_owner'), say('Done.'), say('Too late.')]);
+    const wait = waitingFor('confirm_with_owner', true);
+    handleRelaySocket(socket, { ...deps(provider), toolsFor: () => wait.tools });
+    socket.receive(setupMsg('renter'));
+    socket.receive(prompt('book it'));
+    await vi.waitFor(() => expect(wait.started()).toBe(1));
+    socket.receive(prompt('hello?'));
+    socket.emit('close');
+    wait.release('ok');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(provider.seen).toHaveLength(1);
+    expect(socket.sent).toEqual([{ type: 'text', token: HOLD_ON, last: true }]);
+  });
+
+  it('aQueuedPromptStillRunsWhenTheHeldTurnFails', async () => {
+    const socket = new FakeSocket();
+    const events: unknown[] = [];
+    const provider = new CallLog([toolCall('confirm_with_owner'), say('Done.'), say('Here.')]);
+    const wait = waitingFor('confirm_with_owner', true);
+    let logged = 0;
+    handleRelaySocket(socket, {
+      ...deps(provider, events),
+      toolsFor: () => wait.tools,
+      logTurn: () => {
+        if (++logged === 1) throw new Error('log sink down');
+      },
+    });
+    socket.receive(setupMsg('renter'));
+    socket.receive(prompt('book it'));
+    await vi.waitFor(() => expect(wait.started()).toBe(1));
+    socket.receive(prompt('hello?'));
+    wait.release('ok');
+    await vi.waitFor(() => expect(provider.seen).toHaveLength(3));
+    expect(events).toContainEqual(expect.objectContaining({ event: 'relay_turn_failed', message: 'log sink down' }));
+    expect(lastMessage(provider, 2)).toEqual({ role: 'user', content: 'hello?' });
   });
 });
 

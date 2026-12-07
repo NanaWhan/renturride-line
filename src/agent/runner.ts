@@ -12,7 +12,11 @@ export interface ToolContext {
 
 export type ToolRegistry = Record<
   string,
-  { spec: ToolSpec; run(args: Record<string, unknown>, session: CallSession, ctx?: ToolContext): Promise<string> }
+  {
+    spec: ToolSpec;
+    holdsTurn?: boolean;
+    run(args: Record<string, unknown>, session: CallSession, ctx?: ToolContext): Promise<string>;
+  }
 >;
 
 export interface RelayText {
@@ -131,7 +135,14 @@ export async function runTurn(
       toolRounds++;
       session.history.push({ role: 'assistant', toolCalls: calls });
       for (const call of calls) {
-        const content = await runTool(tools, call, session, toolContext);
+        const holdsTurn = tools[call.name]?.holdsTurn === true;
+        if (holdsTurn) session.toolHoldingTurn = true;
+        let content: string;
+        try {
+          content = await runTool(tools, call, session, toolContext);
+        } finally {
+          if (holdsTurn) session.toolHoldingTurn = false;
+        }
         if (isAborted()) return;
         session.history.push({ role: 'tool', toolCallId: call.id, name: call.name, content });
       }

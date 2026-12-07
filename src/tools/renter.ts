@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { ToolRegistry } from '../agent/runner.js';
 import type { CallSession } from '../agent/session.js';
 import type { BackendClient, CarOption } from '../backend/client.js';
-import type { Coordinator, OwnerResult } from '../coordinator.js';
+import type { Coordinator, WaitResult } from '../coordinator.js';
 import { toE164 } from '../phone.js';
 import { spokenDateTime } from '../speech.js';
 
@@ -201,7 +201,13 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
   return tools;
 }
 
-function describeOwnerResult(car: string, result: OwnerResult): string {
+function describeOwnerResult(car: string, result: WaitResult): string {
+  if (result.outcome === 'hold_gone') {
+    return `The hold on the ${car} is no longer active, so it can't be booked now. Apologise and offer another option from the search.`;
+  }
+  if (result.outcome === 'not_recorded') {
+    return 'The owner answered, but I could not save the answer because of a system problem. Apologise, and offer another option from the search or to try again later.';
+  }
   if (result.outcome === 'yes') return `The owner confirmed the ${car} is free. Now call send_payment_link.`;
   if (result.outcome === 'no') {
     const until = result.busyUntil ? ` It is busy until ${spokenDateTime(result.busyUntil)}.` : '';
@@ -212,6 +218,7 @@ function describeOwnerResult(car: string, result: OwnerResult): string {
 
 function confirmWithOwner(owner: RenterOwnerLink, backend: RenterBackend): ToolRegistry[string] {
   return {
+    holdsTurn: true,
     spec: {
       name: 'confirm_with_owner',
       description: 'Call the owner of the held car to confirm it is really free. Takes up to a minute; the caller hears progress.',
@@ -287,7 +294,12 @@ function bookCallback(owner: RenterOwnerLink, session: CallSession): string {
   if (!hold || !state.ownerLinkSent.has(hold.bookingId)) return CALLBACK_NEEDS_LINK;
   const target = callbackTarget(session);
   if (!target) return "Error: I can't call this caller back; their number is unknown.";
-  if (!owner.coordinator.scheduleCallback(hold.bookingId, target)) return 'Error: that request is no longer open. Offer another car.';
+  const scheduled = owner.coordinator.scheduleCallback(hold.bookingId, target);
+  if (scheduled === 'unknown') return 'Error: that request is no longer open. Offer another car.';
+  if (scheduled === 'answered_yes') {
+    return `The owner already confirmed the ${hold.car}, and the payment link was texted to the caller. Tell the caller.`;
+  }
+  if (scheduled === 'answered_no') return `The owner said the ${hold.car} is not free. Offer another option from the search.`;
   session.endRequested = true;
   return "Call back booked. Say: I'll call you back as soon as the owner answers. Goodbye.";
 }

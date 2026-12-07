@@ -245,6 +245,69 @@ describe('runTurn', () => {
   });
 });
 
+describe('runTurn with a tool that holds the turn', () => {
+  function holding(t: ReturnType<typeof setup>, behave: (session: CallSession) => Promise<string>) {
+    const seen: boolean[] = [];
+    t.tools.search_cars = {
+      spec: searchSpec,
+      holdsTurn: true,
+      run: async (_args, session) => {
+        seen.push(session.toolHoldingTurn);
+        return behave(session);
+      },
+    };
+    return seen;
+  }
+  const secondRound = [{ type: 'text' as const, delta: 'Done.' }, done];
+
+  it('marksTheSessionBusyOnlyWhileTheToolRuns', async () => {
+    const t = setup();
+    let release: () => void = () => undefined;
+    const seen = holding(t, () => new Promise<string>((resolve) => (release = () => resolve('The owner said yes.'))));
+    const turn = runTurn(t.session, new ReplayProvider([toolTurn(), secondRound]), t.tools, t.send, t.opts);
+    await vi.waitFor(() => expect(seen).toEqual([true]));
+    expect(t.session.toolHoldingTurn).toBe(true);
+    release();
+    await turn;
+    expect(t.session.toolHoldingTurn).toBe(false);
+    expect(t.text()).toBe('Done.');
+  });
+
+  it('clearsTheFlagWhenTheToolThrows', async () => {
+    const t = setup();
+    const seen = holding(t, () => Promise.reject(new Error('owner line down')));
+    await runTurn(t.session, new ReplayProvider([toolTurn(), secondRound]), t.tools, t.send, t.opts);
+    expect(seen).toEqual([true]);
+    expect(t.session.toolHoldingTurn).toBe(false);
+    expect(t.session.history).toContainEqual(
+      expect.objectContaining({ role: 'tool', content: 'Error: search_cars failed: owner line down' }),
+    );
+  });
+
+  it('clearsTheFlagWhenTheTurnIsAbortedDuringTheTool', async () => {
+    const t = setup();
+    const seen = holding(t, (session) => {
+      session.abort();
+      return Promise.resolve('late result');
+    });
+    await runTurn(t.session, new ReplayProvider([toolTurn()]), t.tools, t.send, t.opts);
+    expect(seen).toEqual([true]);
+    expect(t.session.toolHoldingTurn).toBe(false);
+    expect(t.logs[0]).toMatchObject({ interrupted: true });
+  });
+
+  it('leavesTheFlagOffForAnOrdinaryTool', async () => {
+    const t = setup();
+    const seen: boolean[] = [];
+    t.tools.search_cars!.run = async (_args, session) => {
+      seen.push(session.toolHoldingTurn);
+      return 'One car.';
+    };
+    await runTurn(t.session, new ReplayProvider([toolTurn(), secondRound]), t.tools, t.send, t.opts);
+    expect(seen).toEqual([false]);
+  });
+});
+
 function rounds(...steps: Step[][]): LlmProvider {
   const providers = steps.map((s) => new ScriptedProvider('groq', s));
   let next = 0;

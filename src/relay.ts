@@ -24,6 +24,7 @@ export interface RelayDeps {
 }
 
 export const END_DELAY_MS = 6000;
+export const HOLD_ON = "I'm still waiting for the owner, I'll be right with you. ";
 export const MAX_CALL_MS = 10 * 60 * 1000;
 export const MAX_LENGTH_GOODBYE = "We've reached the ten minute limit for this call. Thanks for calling RentUrRide. Goodbye.";
 
@@ -68,15 +69,33 @@ export function handleRelaySocket(socket: RelaySocket, deps: RelayDeps): { sessi
     setTimeout(() => send({ type: 'end' }), deps.endDelayMs ?? END_DELAY_MS);
   };
 
+  let closed = false;
+
   const startTurn = (current: CallSession, userText: string) => {
+    if (current.toolHoldingTurn) {
+      if (current.queuedPrompt === undefined) {
+        current.queuedPrompt = userText;
+        send({ type: 'text', token: HOLD_ON, last: true });
+      } else {
+        current.queuedPrompt = `${current.queuedPrompt} ${userText}`;
+      }
+      return;
+    }
     current.abort();
     current.history.push({ role: 'user', content: userText });
+    const runQueued = () => {
+      const queued = current.queuedPrompt;
+      if (queued === undefined) return;
+      current.queuedPrompt = undefined;
+      if (!closed && !endScheduled) startTurn(current, queued);
+    };
     runTurn(current, deps.provider, deps.toolsFor(current.role), send, {
       system: deps.systemFor(current.role),
       log: (entry) => deps.logTurn(entry),
     })
       .then(() => {
         if (current.endRequested) scheduleEnd();
+        runQueued();
       })
       .catch((error: unknown) => {
         deps.logEvent({
@@ -84,6 +103,7 @@ export function handleRelaySocket(socket: RelaySocket, deps: RelayDeps): { sessi
           callSid: current.callSid,
           message: error instanceof Error ? error.message : String(error),
         });
+        runQueued();
       });
   };
 
@@ -138,9 +158,13 @@ export function handleRelaySocket(socket: RelaySocket, deps: RelayDeps): { sessi
       if (msg.last === false) return;
       startTurn(session, msg.voicePrompt);
     } else if (msg.type === 'interrupt') {
-      applyInterrupt(session, msg.utteranceUntilInterrupt);
+      if (!session.toolHoldingTurn) applyInterrupt(session, msg.utteranceUntilInterrupt);
     } else {
       const io = { say: (text: string) => send({ type: 'text', token: text, last: true }), end: scheduleEnd };
+      if (session.toolHoldingTurn) {
+        startTurn(session, `The caller pressed ${msg.digit}.`);
+        return;
+      }
       if (deps.onDtmf) {
         session.abort();
         if (deps.onDtmf(session, msg.digit, io)) return;
@@ -150,6 +174,7 @@ export function handleRelaySocket(socket: RelaySocket, deps: RelayDeps): { sessi
   });
 
   socket.on('close', () => {
+    closed = true;
     clearTimeout(maxLengthTimer);
     session?.abort();
     if (session) deps.onClose?.(session);

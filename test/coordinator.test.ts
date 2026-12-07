@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BackendError, type OwnerAnswerBody, type Result } from '../src/backend/client.js';
-import { Coordinator, type CoordinatorBackend, type OwnerRequest } from '../src/coordinator.js';
+import { Coordinator, DEFAULT_OWNER_TIMEOUT_MS, type CoordinatorBackend, type OwnerRequest } from '../src/coordinator.js';
 
 interface Calls {
   ownerAnswer: { bookingId: string; body: OwnerAnswerBody }[];
@@ -176,23 +176,111 @@ describe('Coordinator', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(await coordinator.resolve('b1', { outcome: 'yes' })).toEqual({ status: 'moved_on' });
     await vi.advanceTimersByTimeAsync(0);
-    expect(settled).toBeUndefined();
+    expect(settled).toEqual({ outcome: 'hold_gone' });
     expect(calls.paymentLink).toEqual([]);
   });
 
-  it('backendErrorOnAnswerIsFailedAndRenterKeepsWaiting', async () => {
+  it('backendErrorOnAnswerIsFailedAndTheRenterGetsNotRecorded', async () => {
     const { coordinator, events } = setup({
       ownerAnswer: async () => {
         throw new BackendError('Backend returned 500', 500);
       },
     });
     let settled: unknown;
-    void coordinator.requestOwnerAnswer(request(), 30000).then((r) => (settled = r));
+    void coordinator.requestOwnerAnswer(request(), 60000).then((r) => (settled = r));
     await vi.advanceTimersByTimeAsync(0);
-    expect(await coordinator.resolve('b1', { outcome: 'yes' })).toEqual({ status: 'failed' });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(settled).toBeUndefined();
+    const resolved = coordinator.resolve('b1', { outcome: 'yes' });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await resolved).toEqual({ status: 'failed' });
+    expect(settled).toEqual({ outcome: 'not_recorded' });
     expect(events).toContainEqual(expect.objectContaining({ event: 'owner_answer_failed', bookingId: 'b1' }));
+  });
+
+  it('ownerAnswerThatFailsOnceIsRetriedAndRecorded', async () => {
+    let attempts = 0;
+    const { coordinator, calls, events } = setup({
+      ownerAnswer: async () => {
+        if (++attempts === 1) throw new BackendError('Backend returned 502', 502);
+        return { ok: true, value: { holdStatus: 'owner_confirmed' } };
+      },
+    });
+    const answer = coordinator.requestOwnerAnswer(request(), 60000);
+    await vi.advanceTimersByTimeAsync(0);
+    const resolved = coordinator.resolve('b1', { outcome: 'yes' });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(calls.ownerAnswer).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await resolved).toEqual({ status: 'recorded' });
+    await expect(answer).resolves.toEqual({ outcome: 'yes' });
+    expect(calls.ownerAnswer.map((c) => c.body.outcome)).toEqual(['yes', 'yes']);
+    expect(events.filter((e) => e.event === 'owner_answer_failed')).toHaveLength(1);
+  });
+
+  it('retryWaitsRetryDelayMs', async () => {
+    const calls: number[] = [];
+    const coordinator = new Coordinator({
+      backend: {
+        ownerAnswer: async () => {
+          calls.push(Date.now());
+          throw new Error('down');
+        },
+        paymentLink: async () => ({ ok: true, value: { paymentLink: 'x', expiresAt: 'y' } }),
+      },
+      placeCall: async () => 'CA-owner-1',
+      log: () => undefined,
+      retryDelayMs: 250,
+    });
+    void coordinator.requestOwnerAnswer(request(), 60000);
+    await vi.advanceTimersByTimeAsync(0);
+    const resolved = coordinator.resolve('b1', { outcome: 'no' });
+    await vi.advanceTimersByTimeAsync(249);
+    expect(calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await resolved;
+    expect(calls).toHaveLength(2);
+  });
+
+  it('afterTwoFailuresALaterAnswerCanStillBeRecorded', async () => {
+    let fail = true;
+    const { coordinator, calls } = setup({
+      ownerAnswer: async () => {
+        if (fail) throw new BackendError('Backend returned 500', 500);
+        return { ok: true, value: { holdStatus: 'owner_confirmed' } };
+      },
+    });
+    const answer = coordinator.requestOwnerAnswer(request(), 60000);
+    await vi.advanceTimersByTimeAsync(0);
+    const first = coordinator.resolve('b1', { outcome: 'yes' });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await first).toEqual({ status: 'failed' });
+    await expect(answer).resolves.toEqual({ outcome: 'not_recorded' });
+    fail = false;
+    expect(await coordinator.resolve('b1', { outcome: 'yes' })).toEqual({ status: 'recorded' });
+    expect(calls.ownerAnswer).toHaveLength(3);
+    expect(calls.paymentLink).toEqual(['b1']);
+  });
+
+  it('noAnswerThatFailsIsNotRetried', async () => {
+    const { coordinator, calls } = setup({
+      ownerAnswer: async () => {
+        throw new BackendError('Backend returned 500', 500);
+      },
+    });
+    void coordinator.requestOwnerAnswer(request(), 30000);
+    await vi.advanceTimersByTimeAsync(30000);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(calls.ownerAnswer).toHaveLength(1);
+  });
+
+  it('defaultOwnerTimeoutIsSixtySeconds', async () => {
+    expect(DEFAULT_OWNER_TIMEOUT_MS).toBe(60000);
+    const { coordinator } = setup();
+    let settled: unknown;
+    void coordinator.requestOwnerAnswer(request()).then((r) => (settled = r));
+    await vi.advanceTimersByTimeAsync(59999);
+    expect(settled).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toEqual({ outcome: 'no_answer' });
   });
 
   it('unknownBookingIsUnknown', async () => {
@@ -228,14 +316,49 @@ describe('Coordinator', () => {
 
   it('scheduleCallbackNeedsAKnownBooking', () => {
     const { coordinator } = setup();
-    expect(coordinator.scheduleCallback('nope', '+233244123456')).toBe(false);
+    expect(coordinator.scheduleCallback('nope', '+233244123456')).toBe('unknown');
+  });
+
+  it('scheduleCallbackAfterAYesIsAnsweredYes', async () => {
+    const { coordinator } = setup();
+    void coordinator.requestOwnerAnswer(request(), 60000);
+    await vi.advanceTimersByTimeAsync(0);
+    await coordinator.resolve('b1', { outcome: 'yes' });
+    expect(coordinator.scheduleCallback('b1', '+233244123456')).toBe('answered_yes');
+    expect(coordinator.callbackFor('b1')).toBeUndefined();
+  });
+
+  it('scheduleCallbackAfterANoIsAnsweredNo', async () => {
+    const { coordinator } = setup();
+    void coordinator.requestOwnerAnswer(request(), 60000);
+    await vi.advanceTimersByTimeAsync(0);
+    await coordinator.resolve('b1', { outcome: 'no' });
+    expect(coordinator.scheduleCallback('b1', '+233244123456')).toBe('answered_no');
+    expect(coordinator.callbackFor('b1')).toBeUndefined();
+  });
+
+  it('scheduleCallbackAfterALateYesIsAnsweredYes', async () => {
+    const { coordinator } = setup();
+    void coordinator.requestOwnerAnswer(request(), 30000);
+    await vi.advanceTimersByTimeAsync(30000);
+    await coordinator.resolve('b1', { outcome: 'yes' });
+    expect(coordinator.scheduleCallback('b1', '+233244123456')).toBe('answered_yes');
+  });
+
+  it('scheduleCallbackAfterNoAnswerIsScheduledAndRepeatsKeepTheFirst', async () => {
+    const { coordinator } = setup();
+    void coordinator.requestOwnerAnswer(request(), 30000);
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(coordinator.scheduleCallback('b1', '+233244123456')).toBe('scheduled');
+    expect(coordinator.scheduleCallback('b1', '+233244999999')).toBe('scheduled');
+    expect(coordinator.callbackFor('b1')?.target).toBe('+233244123456');
   });
 
   it('linkAnswerAfterCallbackMarksTheAnswerFinal', async () => {
     const { coordinator, calls } = setup();
     void coordinator.requestOwnerAnswer(request(), 30000);
     await vi.advanceTimersByTimeAsync(30000);
-    expect(coordinator.scheduleCallback('b1', '+233244123456')).toBe(true);
+    expect(coordinator.scheduleCallback('b1', '+233244123456')).toBe('scheduled');
     expect(await coordinator.onLinkAnswer('b1', 'no')).toBe('failed');
     expect(await coordinator.resolve('b1', { outcome: 'yes' })).toEqual({ status: 'duplicate' });
     expect(calls.ownerAnswer.map((c) => c.body.outcome)).toEqual(['no_answer']);

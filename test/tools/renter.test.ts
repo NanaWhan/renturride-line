@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { OwnerRequest, OwnerResult } from '../../src/coordinator.js';
+import type { OwnerRequest, ScheduleCallbackResult, WaitResult } from '../../src/coordinator.js';
 import type { RenterBackend } from '../../src/tools/renter.js';
 import { markOwnerYes, renterTools } from '../../src/tools/renter.js';
 import { CallSession } from '../../src/agent/session.js';
@@ -208,7 +208,7 @@ describe('renter tools', () => {
   });
 });
 
-function fakeOwner(result: OwnerResult | (() => Promise<OwnerResult>)) {
+function fakeOwner(result: WaitResult | (() => Promise<WaitResult>), scheduled: ScheduleCallbackResult = 'scheduled') {
   const requests: { req: OwnerRequest; timeoutMs: number | undefined }[] = [];
   const callbacks: { bookingId: string; target: string }[] = [];
   return {
@@ -218,7 +218,7 @@ function fakeOwner(result: OwnerResult | (() => Promise<OwnerResult>)) {
       coordinator: {
         scheduleCallback: (bookingId: string, target: string) => {
           callbacks.push({ bookingId, target });
-          return true;
+          return scheduled;
         },
         requestOwnerAnswer: (req: OwnerRequest, timeoutMs?: number) => {
           requests.push({ req, timeoutMs });
@@ -330,6 +330,60 @@ describe('confirm_with_owner', () => {
     expect(s.endRequested).toBe(true);
   });
 
+  it('holdGoneTellsTheModelTheHoldIsNoLongerActive', async () => {
+    const { tools, s } = await held(fakeOwner({ outcome: 'hold_gone' }).owner);
+    expect(await tools.confirm_with_owner!.run({}, s, ctx().ctx)).toBe(
+      "The hold on the Toyota Corolla 2019 is no longer active, so it can't be booked now. Apologise and offer another option from the search.",
+    );
+    expect(await tools.send_payment_link!.run({}, s)).toBe('Not sent: the owner has not confirmed the car yet.');
+  });
+
+  it('notRecordedTellsTheModelTheAnswerWasNotSaved', async () => {
+    const b = fakeBackend();
+    const { tools, s } = await held(fakeOwner({ outcome: 'not_recorded' }).owner, b.backend);
+    expect(await tools.confirm_with_owner!.run({}, s, ctx().ctx)).toBe(
+      'The owner answered, but I could not save the answer because of a system problem. Apologise, and offer another option from the search or to try again later.',
+    );
+    expect(b.calls.some((c) => c.method === 'ownerLink')).toBe(false);
+    expect(await tools.send_payment_link!.run({}, s)).toBe('Not sent: the owner has not confirmed the car yet.');
+  });
+
+  it('confirmWithOwnerHoldsTheTurnButOtherToolsDoNot', () => {
+    const tools = renterTools(fakeBackend().backend, fakeOwner({ outcome: 'yes' }).owner);
+    expect(tools.confirm_with_owner!.holdsTurn).toBe(true);
+    for (const [name, tool] of Object.entries(tools)) {
+      if (name !== 'confirm_with_owner') expect(tool.holdsTurn, name).toBeUndefined();
+    }
+  });
+
+  it('scheduleCallbackAfterAnOwnerYesTellsTheModelAndKeepsTheCallOpen', async () => {
+    const f = fakeOwner({ outcome: 'no_answer' }, 'answered_yes');
+    const { tools, s } = await held(f.owner);
+    await tools.confirm_with_owner!.run({}, s, ctx().ctx);
+    expect(await tools.schedule_callback!.run({}, s)).toBe(
+      'The owner already confirmed the Toyota Corolla 2019, and the payment link was texted to the caller. Tell the caller.',
+    );
+    expect(s.endRequested).toBe(false);
+  });
+
+  it('scheduleCallbackAfterAnOwnerNoOffersAnotherCar', async () => {
+    const f = fakeOwner({ outcome: 'no_answer' }, 'answered_no');
+    const { tools, s } = await held(f.owner);
+    await tools.confirm_with_owner!.run({}, s, ctx().ctx);
+    expect(await tools.schedule_callback!.run({}, s)).toBe(
+      'The owner said the Toyota Corolla 2019 is not free. Offer another option from the search.',
+    );
+    expect(s.endRequested).toBe(false);
+  });
+
+  it('scheduleCallbackForAnUnknownBookingKeepsTheOldError', async () => {
+    const f = fakeOwner({ outcome: 'no_answer' }, 'unknown');
+    const { tools, s } = await held(f.owner);
+    await tools.confirm_with_owner!.run({}, s, ctx().ctx);
+    expect(await tools.schedule_callback!.run({}, s)).toBe('Error: that request is no longer open. Offer another car.');
+    expect(s.endRequested).toBe(false);
+  });
+
   it('scheduleCallbackWorksForTheBrowserCaller', async () => {
     const f = fakeOwner({ outcome: 'no_answer' });
     const tools = renterTools(fakeBackend().backend, f.owner);
@@ -360,8 +414,8 @@ describe('confirm_with_owner', () => {
 
   it('saysLetMeCheckThenProgressEvery10s', async () => {
     vi.useFakeTimers();
-    let finish: (r: OwnerResult) => void = () => undefined;
-    const f = fakeOwner(() => new Promise<OwnerResult>((r) => (finish = r)));
+    let finish: (r: WaitResult) => void = () => undefined;
+    const f = fakeOwner(() => new Promise<WaitResult>((r) => (finish = r)));
     const { tools, s } = await held(f.owner);
     const c = ctx();
     const pending = tools.confirm_with_owner!.run({}, s, c.ctx);
@@ -376,8 +430,8 @@ describe('confirm_with_owner', () => {
 
   it('progressStopsWhenTheTurnIsInterruptedButYesStillCounts', async () => {
     vi.useFakeTimers();
-    let finish: (r: OwnerResult) => void = () => undefined;
-    const f = fakeOwner(() => new Promise<OwnerResult>((r) => (finish = r)));
+    let finish: (r: WaitResult) => void = () => undefined;
+    const f = fakeOwner(() => new Promise<WaitResult>((r) => (finish = r)));
     const { tools, s } = await held(f.owner);
     const c = ctx();
     const pending = tools.confirm_with_owner!.run({}, s, c.ctx);
