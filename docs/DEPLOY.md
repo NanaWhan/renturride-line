@@ -35,6 +35,10 @@ All settings are environment variables, checked at startup (`src/config.ts`). Se
 
 The backend needs `VOICE_SERVICE_TOKEN`, `VOICE_CALLBACK_URL` (`https://<PUBLIC_HOST>/backend/owner-answer`), `VOICE_CALLBACK_SECRET`, `PUBLIC_API_BASE` and Paystack test mode. The voice schema change (B1) must be applied to its database before the voice endpoints work.
 
+To keep costs down the backend machine stops when idle and Fly starts it on the next request. The voice service hides that start: opening `/demo` or a signed incoming call sends a fire-and-forget `GET <BACKEND_BASE_URL>/health/ready` (at most once every 30 seconds, 15 second timeout), so the backend and its database are awake before the caller asks for a car. Each ping logs `backend_wake` with its status and time in ms, or `backend_wake_failed`. The ping never delays or fails a call. If cold starts still show during judging, set `min_machines_running = 1` in the backend's `fly.toml`.
+
+Backend health: `GET /health` answers without touching the database (used by Fly's check). `GET /health/ready` also checks the database and returns 503 when it can't reach it.
+
 ## End-to-end checks after a deploy
 
 | Check | Expected |

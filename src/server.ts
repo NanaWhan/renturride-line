@@ -4,6 +4,7 @@ import websocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { systemPromptFor } from './agent/prompts.js';
 import { BackendClient } from './backend/client.js';
+import { BackendWaker } from './backend/wake.js';
 import type { Config } from './config.js';
 import { callbackGreeting, linkAnswer, validCallbackSignature } from './callbacks.js';
 import { Coordinator } from './coordinator.js';
@@ -84,7 +85,12 @@ const PUBLIC_DIR = new URL('../public/', import.meta.url);
 
 export async function buildServer(
   cfg: Config,
-  overrides: Partial<RelayDeps> & { coordinator?: Coordinator; limiter?: CallRateLimiter; tokenLimiter?: CallRateLimiter } = {},
+  overrides: Partial<RelayDeps> & {
+    coordinator?: Coordinator;
+    limiter?: CallRateLimiter;
+    tokenLimiter?: CallRateLimiter;
+    waker?: BackendWaker;
+  } = {},
 ): Promise<FastifyInstance> {
   const app = Fastify({ logger: false });
   await app.register(formbody);
@@ -93,15 +99,20 @@ export async function buildServer(
     coordinator = defaultCoordinator(cfg),
     limiter = new CallRateLimiter(),
     tokenLimiter = new CallRateLimiter(TOKENS_PER_HOUR),
+    waker,
     ...relayOverrides
   } = overrides;
   const deps: RelayDeps = { ...defaultDeps(cfg, coordinator), ...relayOverrides };
+  const backendWaker = waker ?? BackendWaker.fromConfig(cfg, deps.logEvent);
   const demoHtml = readFileSync(new URL('demo.html', PUBLIC_DIR), 'utf8');
   const demoScript = readFileSync(new URL('demo.js', PUBLIC_DIR), 'utf8');
 
   app.get('/health', async () => ({ ok: true }));
 
-  app.get('/demo', async (_req, reply) => reply.type('text/html; charset=utf-8').send(demoHtml));
+  app.get('/demo', async (_req, reply) => {
+    backendWaker.wake('demo');
+    return reply.type('text/html; charset=utf-8').send(demoHtml);
+  });
 
   app.get('/demo.js', async (_req, reply) => reply.type('text/javascript; charset=utf-8').send(demoScript));
 
@@ -135,6 +146,7 @@ export async function buildServer(
       deps.logEvent({ event: 'call_rate_limited', callSid: params.CallSid });
       return reply.type('text/xml').send(sayAndHangupTwiml(TOO_MANY_CALLS));
     }
+    backendWaker.wake('call');
     return reply.type('text/xml').send(renterTwiml(cfg, { ownerTarget: ownerTargetFor(pair), callerName: 'Judge' }));
   });
 
@@ -146,6 +158,7 @@ export async function buildServer(
       deps.logEvent({ event: 'call_rate_limited', callSid: params.CallSid });
       return reply.type('text/xml').send(sayAndHangupTwiml(TOO_MANY_CALLS));
     }
+    backendWaker.wake('call');
     return reply.type('text/xml').send(renterTwiml(cfg, {}));
   });
 
