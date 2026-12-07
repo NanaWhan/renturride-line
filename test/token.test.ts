@@ -176,7 +176,8 @@ describe('POST /voice/client', () => {
   it('voiceClientUnsignedIs403', async () => {
     const app = await buildServer(cfg);
     const res = await app.inject({
-      method: 'POST', url: '/voice/client',
+      method: 'POST',
+      url: '/voice/client',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       payload: 'CallSid=CA1&From=client%3Arenter-0123abcd',
     });

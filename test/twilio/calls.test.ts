@@ -16,16 +16,18 @@ describe('ownerCallPlacer', () => {
     const { made, create } = fakeCreate();
     const sid = await ownerCallPlacer(testConfig(), create)('+233244000001', 'b 1');
     expect(sid).toBe('CA-owner-1');
-    expect(made).toEqual([{
-      to: '+233244000001',
-      from: '+15550000000',
-      url: 'https://voice.example.test/voice/owner?bookingId=b%201',
-      method: 'POST',
-      statusCallback: 'https://voice.example.test/call-status',
-      statusCallbackMethod: 'POST',
-      statusCallbackEvent: ['completed'],
-      timeout: 25,
-    }]);
+    expect(made).toEqual([
+      {
+        to: '+233244000001',
+        from: '+15550000000',
+        url: 'https://voice.example.test/voice/owner?bookingId=b%201',
+        method: 'POST',
+        statusCallback: 'https://voice.example.test/call-status',
+        statusCallbackMethod: 'POST',
+        statusCallbackEvent: ['completed'],
+        timeout: 25,
+      },
+    ]);
   });
 
   it('dialsTheBrowserOwnerPhone', async () => {
@@ -48,7 +50,15 @@ describe('renterCallbackPlacer', () => {
   it('callsTheRenterBackWithCallbackTwiml', async () => {
     const { made, create } = fakeCreate();
     await renterCallbackPlacer(testConfig(), create)('+233244123456', 'b1');
-    expect(made).toEqual([{ to: '+233244123456', from: '+15550000000', url: 'https://voice.example.test/voice/callback?bookingId=b1', method: 'POST', timeout: 25 }]);
+    expect(made).toEqual([
+      {
+        to: '+233244123456',
+        from: '+15550000000',
+        url: 'https://voice.example.test/voice/callback?bookingId=b1',
+        method: 'POST',
+        timeout: 25,
+      },
+    ]);
   });
 
   it('refusesAnythingButAPhoneOrBrowserClient', async () => {
@@ -57,4 +67,3 @@ describe('renterCallbackPlacer', () => {
     expect(made).toEqual([]);
   });
 });
-

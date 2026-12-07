@@ -131,7 +131,8 @@ describe('server wakes the backend', async () => {
   it('not on an unsigned call', async () => {
     reasons.length = 0;
     const res = await app.inject({
-      method: 'POST', url: '/voice/incoming',
+      method: 'POST',
+      url: '/voice/incoming',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       payload: 'CallSid=CA3',
     });

@@ -2,9 +2,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BackendError, type OwnerAnswerBody, type Result } from '../src/backend/client.js';
 import { Coordinator, type CoordinatorBackend, type OwnerRequest } from '../src/coordinator.js';
 
-type Calls = { ownerAnswer: { bookingId: string; body: OwnerAnswerBody }[]; paymentLink: string[]; placed: { target: string; bookingId: string }[] };
+interface Calls {
+  ownerAnswer: { bookingId: string; body: OwnerAnswerBody }[];
+  paymentLink: string[];
+  placed: { target: string; bookingId: string }[];
+}
 
-function setup(options: { ownerAnswer?: (body: OwnerAnswerBody) => Promise<Result<{ holdStatus: 'owner_confirmed' | 'released' | 'waiting' }>>; placeCall?: () => Promise<string> } = {}) {
+function setup(
+  options: {
+    ownerAnswer?: (body: OwnerAnswerBody) => Promise<Result<{ holdStatus: 'owner_confirmed' | 'released' | 'waiting' }>>;
+    placeCall?: () => Promise<string>;
+  } = {},
+) {
   const calls: Calls = { ownerAnswer: [], paymentLink: [], placed: [] };
   const events: Record<string, unknown>[] = [];
   const backend: CoordinatorBackend = {
@@ -172,7 +181,11 @@ describe('Coordinator', () => {
   });
 
   it('backendErrorOnAnswerIsFailedAndRenterKeepsWaiting', async () => {
-    const { coordinator, events } = setup({ ownerAnswer: async () => { throw new BackendError('Backend returned 500', 500); } });
+    const { coordinator, events } = setup({
+      ownerAnswer: async () => {
+        throw new BackendError('Backend returned 500', 500);
+      },
+    });
     let settled: unknown;
     void coordinator.requestOwnerAnswer(request(), 30000).then((r) => (settled = r));
     await vi.advanceTimersByTimeAsync(0);
@@ -189,7 +202,11 @@ describe('Coordinator', () => {
   });
 
   it('failedDialGivesNoAnswerAndRecordsIt', async () => {
-    const { coordinator, calls, events } = setup({ placeCall: async () => { throw new Error('Twilio said no'); } });
+    const { coordinator, calls, events } = setup({
+      placeCall: async () => {
+        throw new Error('Twilio said no');
+      },
+    });
     const answer = coordinator.requestOwnerAnswer(request(), 30000);
     await vi.advanceTimersByTimeAsync(0);
     await expect(answer).resolves.toEqual({ outcome: 'no_answer' });
@@ -224,4 +241,3 @@ describe('Coordinator', () => {
     expect(calls.ownerAnswer.map((c) => c.body.outcome)).toEqual(['no_answer']);
   });
 });
-

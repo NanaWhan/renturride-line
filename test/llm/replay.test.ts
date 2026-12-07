@@ -6,7 +6,10 @@ const signal = new AbortController().signal;
 
 describe('ReplayProvider', () => {
   it('returnsScriptedTurnsInOrder', async () => {
-    const provider = new ReplayProvider([[{ type: 'text', delta: 'one' }, done], [{ type: 'text', delta: 'two' }, done]]);
+    const provider = new ReplayProvider([
+      [{ type: 'text', delta: 'one' }, done],
+      [{ type: 'text', delta: 'two' }, done],
+    ]);
     expect(await collect(provider.stream([], [], signal))).toEqual([{ type: 'text', delta: 'one' }, done]);
     expect(await collect(provider.stream([], [], signal))).toEqual([{ type: 'text', delta: 'two' }, done]);
   });

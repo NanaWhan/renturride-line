@@ -23,14 +23,25 @@ function ownerSession(bookingId: string | null = 'b1') {
 function io() {
   const said: string[] = [];
   let ended = 0;
-  return { said, ended: () => ended, io: { say: (t: string) => said.push(t), end: () => void ended++ } };
+  return {
+    said,
+    ended: () => ended,
+    io: {
+      say: (t: string) => said.push(t),
+      end: () => {
+        ended++;
+      },
+    },
+  };
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
 describe('owner greeting', () => {
   it('saysItIsAnAiAndListsTheRequest', () => {
-    expect(ownerGreeting({ car: 'Toyota Corolla 2019', start: '2026-12-11T10:00:00Z', end: '2026-12-13T18:00:00Z', area: 'East Legon' })).toBe(
+    expect(
+      ownerGreeting({ car: 'Toyota Corolla 2019', start: '2026-12-11T10:00:00Z', end: '2026-12-13T18:00:00Z', area: 'East Legon' }),
+    ).toBe(
       "Hi, this is the RentUrRide assistant, an AI. A customer wants your Toyota Corolla 2019 from Friday 11 December 10:00 to Sunday 13 December 18:00, pickup East Legon. Press 1 if it's free, 2 if not.",
     );
   });
@@ -87,7 +98,7 @@ describe('owner keys', () => {
     const out = io();
     ownerKeyHandler(coordinator)(ownerSession(), '1', out.io);
     await settle();
-    expect(out.said).toEqual(["Thanks, the customer has already moved on. No action needed. Goodbye."]);
+    expect(out.said).toEqual(['Thanks, the customer has already moved on. No action needed. Goodbye.']);
     expect(out.ended()).toBe(1);
   });
 

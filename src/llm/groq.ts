@@ -60,7 +60,7 @@ export class GroqProvider implements LlmProvider {
     };
     const chunks = await this.client.chat.completions.create(body, { signal });
 
-    const pending: { id: string; name: string; args: string }[] = [];
+    const pending: ({ id: string; name: string; args: string } | undefined)[] = [];
     let usage = { inputTokens: 0, outputTokens: 0 };
     for await (const chunk of chunks) {
       if (chunk.usage) usage = { inputTokens: chunk.usage.prompt_tokens, outputTokens: chunk.usage.completion_tokens };

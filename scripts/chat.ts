@@ -34,9 +34,7 @@ session.facts.callerPhone = values.phone;
 const backend = BackendClient.fromConfig(cfg);
 const coordinator = new Coordinator({
   backend,
-  placeCall: async () => {
-    throw new Error('The text harness only uses the simulated owner');
-  },
+  placeCall: () => Promise.reject(new Error('The text harness only uses the simulated owner')),
   log: (entry) => console.log(`  [owner] ${JSON.stringify(entry)}`),
 });
 const owner = { coordinator, targetFor: () => SIMULATED_OWNER_TARGET };
@@ -77,17 +75,13 @@ for await (const raw of rl) {
   } else if (line !== '') {
     session.history.push({ role: 'user', content: line });
     process.stdout.write('Agent: ');
-    await runTurn(
-      session,
-      provider,
-      tools,
-      (msg) => process.stdout.write(msg.last ? '\n' : msg.token),
-      {
-        system: systemPromptFor('renter'),
-        log: (entry) =>
-          console.log(`  [turn] ${entry.provider}, first token ${entry.msToFirstToken} ms, ${entry.inputTokens} in / ${entry.outputTokens} out`),
-      },
-    );
+    await runTurn(session, provider, tools, (msg) => process.stdout.write(msg.last ? '\n' : msg.token), {
+      system: systemPromptFor('renter'),
+      log: (entry) =>
+        console.log(
+          `  [turn] ${entry.provider}, first token ${entry.msToFirstToken} ms, ${entry.inputTokens} in / ${entry.outputTokens} out`,
+        ),
+    });
   }
   prompt();
 }

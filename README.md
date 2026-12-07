@@ -1,6 +1,7 @@
 # RentUrRide Line
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![CI](https://github.com/NanaWhan/renturride-line/actions/workflows/ci.yml/badge.svg)](https://github.com/NanaWhan/renturride-line/actions/workflows/ci.yml)
 
 An AI middleman on a phone line for car rentals in Ghana. It answers at any hour, finds a car, calls the owner to confirm the car is really free, and only then texts the Paystack payment link.
 
@@ -117,6 +118,15 @@ npm run chat
 The owner is simulated there and answers yes after 8 seconds. `npm run chat -- --replay <file>` replays recorded model output instead of calling the models (it still reads the same `.env` values).
 
 Production build: `npm run build`, then `npm start`. For Fly.io and the Twilio console settings see [docs/DEPLOY.md](docs/DEPLOY.md).
+
+## Conventions
+
+- TypeScript in strict mode. TypeScript 6 is pinned because typescript-eslint does not support TypeScript 7 yet.
+- ESLint (type-aware, strict) and Prettier are enforced in CI. Run `npm run lint` and `npm run format` before you push.
+- Tests in `test/` mirror `src/`. `npm run test:coverage` prints coverage.
+- Commits follow `type(scope): summary`.
+- No secrets in the repo. Configuration comes from environment variables.
+- Every behaviour change ships with tests.
 
 ## Project layout
 

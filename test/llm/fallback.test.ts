@@ -3,10 +3,11 @@ import { BackupTimeoutError, FallbackProvider } from '../../src/llm/fallback.js'
 import { QuotaExhaustedError } from '../../src/llm/types.js';
 import { ScriptedProvider, collect, collectUntilError, done, httpError, type Step } from './fakes.js';
 
-function setup(primarySteps: Step[], secondarySteps: Step[] = [
-  { type: 'text', delta: 'from gemini' } as const,
-  done,
-], secondaryFirstEventTimeoutMs = 8000) {
+function setup(
+  primarySteps: Step[],
+  secondarySteps: Step[] = [{ type: 'text', delta: 'from gemini' } as const, done],
+  secondaryFirstEventTimeoutMs = 8000,
+) {
   const primary = new ScriptedProvider('groq', primarySteps);
   const secondary = new ScriptedProvider('gemini', secondarySteps);
   const logs: unknown[] = [];
@@ -60,7 +61,10 @@ describe('FallbackProvider', () => {
   });
 
   it('doesNotSwitchAfterTextStarted', async () => {
-    const { provider, secondary } = setup([{ type: 'text', delta: 'Hel' }, { type: 'throw', error: httpError(500) }]);
+    const { provider, secondary } = setup([
+      { type: 'text', delta: 'Hel' },
+      { type: 'throw', error: httpError(500) },
+    ]);
     const { events, error } = await collectUntilError(run(provider));
     expect(events).toEqual([{ type: 'text', delta: 'Hel' }]);
     expect(error).toMatchObject({ status: 500 });

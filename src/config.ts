@@ -23,7 +23,10 @@ const schema = z.object({
   VOICE_CALLBACK_SECRET: required,
   OWNER_TARGET_FOR_PHONE_CALLERS: ownerTarget.default('simulated'),
   TTS_VOICE: z.string().optional(),
-  CLIENT_IP_HEADER: z.string().regex(/^[a-z0-9-]+$/, 'must be a lower-case header name').optional(),
+  CLIENT_IP_HEADER: z
+    .string()
+    .regex(/^[a-z0-9-]+$/, 'must be a lower-case header name')
+    .optional(),
 });
 
 export type Config = z.infer<typeof schema>;

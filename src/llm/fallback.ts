@@ -1,4 +1,12 @@
-import { httpStatusOf, QuotaExhaustedError, type ChatMessage, type LlmProvider, type ProviderName, type StreamEvent, type ToolSpec } from './types.js';
+import {
+  httpStatusOf,
+  QuotaExhaustedError,
+  type ChatMessage,
+  type LlmProvider,
+  type ProviderName,
+  type StreamEvent,
+  type ToolSpec,
+} from './types.js';
 
 export type FallbackReason = 'rate_limited' | 'server_error' | 'timeout' | 'network';
 
@@ -95,14 +103,14 @@ export class FallbackProvider implements LlmProvider {
         reject(new FirstEventTimeoutError(ms));
         controller.abort();
       }, ms);
-      onAbort = () => reject(controller.signal.reason);
+      onAbort = () => reject(controller.signal.reason as Error);
       controller.signal.addEventListener('abort', onAbort, { once: true });
     });
     try {
       return await Promise.race([next, timeout]);
     } finally {
       clearTimeout(timer);
-      controller.signal.removeEventListener('abort', onAbort!);
+      if (onAbort) controller.signal.removeEventListener('abort', onAbort);
     }
   }
 

@@ -43,12 +43,15 @@ export class CallSession {
 function withoutDanglingToolCalls(history: ChatMessage[]): ChatMessage[] {
   const kept: ChatMessage[] = [];
   for (let i = 0; i < history.length; i++) {
-    const message = history[i]!;
-    if (message.role === 'tool') continue;
+    const message = history[i];
+    if (message === undefined || message.role === 'tool') continue;
     if (message.role === 'assistant' && 'toolCalls' in message) {
       const results: ChatMessage[] = [];
       let j = i + 1;
-      while (j < history.length && history[j]!.role === 'tool') results.push(history[j++]!);
+      for (let next = history[j]; next?.role === 'tool'; next = history[j]) {
+        results.push(next);
+        j++;
+      }
       const ids = new Set(message.toolCalls.map((c) => c.id));
       const own = results.filter((r) => r.role === 'tool' && ids.has(r.toolCallId));
       const answered = new Set(own.map((r) => (r.role === 'tool' ? r.toolCallId : '')));

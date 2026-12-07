@@ -8,21 +8,21 @@ import { spokenDateTime } from '../speech.js';
 
 export type RenterBackend = Pick<BackendClient, 'searchCars' | 'createHold' | 'paymentLink' | 'ownerLink' | 'bookingsByPhone'>;
 
-export type RenterOwnerLink = {
+export interface RenterOwnerLink {
   coordinator: Pick<Coordinator, 'requestOwnerAnswer' | 'scheduleCallback'>;
   targetFor(session: CallSession): string;
-};
+}
 
 export const LET_ME_CHECK = 'Let me check with the owner. Stay on the line, it takes about a minute. ';
 export const STILL_WAITING = 'Still waiting for the owner. ';
 const PROGRESS_EVERY_MS = 10000;
 
-type RenterState = {
+interface RenterState {
   lastSearch?: { start: string; end: string; options: CarOption[] };
   hold?: { bookingId: string; car: string; start: string; end: string; area: string };
   ownerYes: Set<string>;
   ownerLinkSent: Set<string>;
-};
+}
 
 const states = new WeakMap<CallSession, RenterState>();
 
@@ -143,7 +143,13 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
           if (result.code === 'unavailable') return 'That car was just taken by someone else. Offer the caller another option.';
           return `Error: ${result.message ?? `the hold failed (${result.code}).`}`;
         }
-        state.hold = { bookingId: result.value.bookingId, car: car.name, start: search.start, end: search.end, area: parsed.data.pickupArea.trim() };
+        state.hold = {
+          bookingId: result.value.bookingId,
+          car: car.name,
+          start: search.start,
+          end: search.end,
+          area: parsed.data.pickupArea.trim(),
+        };
         session.facts.heldCar = car.name;
         return `Held the ${car.name} for 30 minutes, ${result.value.totalAmount} cedis in total. Next, the owner must confirm the car is free.`;
       },
@@ -180,7 +186,10 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
         if (result.value.length === 0) return 'No bookings found for this phone number.';
         return result.value
           .slice(0, 3)
-          .map((b) => `Booking ${b.displayId}: ${b.carName}, ${spokenDateTime(b.start)} to ${spokenDateTime(b.end)}, ${b.status}, ${b.paid ? 'paid' : 'not paid'}.`)
+          .map(
+            (b) =>
+              `Booking ${b.displayId}: ${b.carName}, ${spokenDateTime(b.start)} to ${spokenDateTime(b.end)}, ${b.status}, ${b.paid ? 'paid' : 'not paid'}.`,
+          )
           .join(' ');
       },
     },
@@ -268,7 +277,7 @@ function scheduleCallback(owner: RenterOwnerLink): ToolRegistry[string] {
       description: 'After the owner was texted a link, book a call back to this caller for when the owner answers, then end the call.',
       parameters: { type: 'object', properties: {} },
     },
-    run: async (_args, session) => {
+    run: (_args, session) => {
       const state = stateOf(session);
       const hold = state.hold;
       if (!hold || !state.ownerLinkSent.has(hold.bookingId)) return CALLBACK_NEEDS_LINK;
@@ -280,4 +289,3 @@ function scheduleCallback(owner: RenterOwnerLink): ToolRegistry[string] {
     },
   };
 }
-

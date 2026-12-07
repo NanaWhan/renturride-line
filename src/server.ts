@@ -103,11 +103,11 @@ export async function buildServer(
     ...relayOverrides
   } = overrides;
   const deps: RelayDeps = { ...defaultDeps(cfg, coordinator), ...relayOverrides };
-  const backendWaker = waker ?? BackendWaker.fromConfig(cfg, deps.logEvent);
+  const backendWaker = waker ?? BackendWaker.fromConfig(cfg, (entry) => deps.logEvent(entry));
   const demoHtml = readFileSync(new URL('demo.html', PUBLIC_DIR), 'utf8');
   const demoScript = readFileSync(new URL('demo.js', PUBLIC_DIR), 'utf8');
 
-  app.get('/health', async () => ({ ok: true }));
+  app.get('/health', () => Promise.resolve({ ok: true }));
 
   app.get('/demo', async (_req, reply) => {
     backendWaker.wake('demo');
@@ -166,7 +166,9 @@ export async function buildServer(
     if (!signedBody(cfg, req)) return reply.code(403).send('Forbidden');
     const bookingId = (req.query as Record<string, string | undefined>).bookingId ?? '';
     const request = coordinator.ownerRequest(bookingId);
-    const twiml = request ? ownerTwiml(cfg, ownerGreeting(request), bookingId) : sayAndHangupTwiml('Sorry, this request is no longer open. Goodbye.');
+    const twiml = request
+      ? ownerTwiml(cfg, ownerGreeting(request), bookingId)
+      : sayAndHangupTwiml('Sorry, this request is no longer open. Goodbye.');
     return reply.type('text/xml').send(twiml);
   });
 
@@ -195,7 +197,7 @@ export async function buildServer(
     return reply.type('text/xml').send(twiml);
   });
 
-  await app.register(async (scope) => {
+  await app.register((scope, _options, done) => {
     scope.addContentTypeParser('application/json', { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
     scope.post('/backend/owner-answer', async (req, reply) => {
       const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
@@ -215,6 +217,7 @@ export async function buildServer(
       deps.logEvent({ event: 'owner_link_answer', bookingId: parsed.data.bookingId, outcome: parsed.data.outcome, status });
       return reply.code(204).send();
     });
+    done();
   });
 
   app.post('/connect-action', async (req, reply) => {

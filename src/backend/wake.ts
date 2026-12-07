@@ -5,13 +5,13 @@ export const WAKE_TIMEOUT_MS = 15_000;
 
 type WakeLog = (entry: Record<string, unknown>) => void;
 
-export type WakerOptions = {
+export interface WakerOptions {
   fetchImpl?: typeof fetch;
   log: WakeLog;
   now?: () => number;
   intervalMs?: number;
   timeoutMs?: number;
-};
+}
 
 export class BackendWaker {
   private readonly url: string;
@@ -40,8 +40,7 @@ export class BackendWaker {
     const started = this.now();
     if (started - this.last < this.intervalMs) return false;
     this.last = started;
-    const failed = (err: unknown) =>
-      this.log({ event: 'backend_wake_failed', reason, error: err instanceof Error ? err.name : 'unknown' });
+    const failed = (err: unknown) => this.log({ event: 'backend_wake_failed', reason, error: err instanceof Error ? err.name : 'unknown' });
     try {
       this.fetchImpl(this.url, { signal: AbortSignal.timeout(this.timeoutMs) }).then(
         (res) => this.log({ event: 'backend_wake', reason, status: res.status, ms: this.now() - started }),

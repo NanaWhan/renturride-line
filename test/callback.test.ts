@@ -30,7 +30,15 @@ async function setup(options: { schedule?: boolean; link?: Link } = {}) {
     log: () => undefined,
   });
   const answer = coordinator.requestOwnerAnswer(
-    { bookingId: 'b1', renterCallSid: 'CA-renter', ownerTarget: '+233244000001', car: 'Toyota Corolla 2019', start: '2026-12-11T10:00:00Z', end: '2026-12-13T18:00:00Z', area: 'East Legon' },
+    {
+      bookingId: 'b1',
+      renterCallSid: 'CA-renter',
+      ownerTarget: '+233244000001',
+      car: 'Toyota Corolla 2019',
+      start: '2026-12-11T10:00:00Z',
+      end: '2026-12-13T18:00:00Z',
+      area: 'East Legon',
+    },
     60000,
   );
   await new Promise((r) => setTimeout(r, 0));
@@ -59,7 +67,8 @@ function callbackTwiml(app: FastifyInstance, bookingId: string) {
   const path = `/voice/callback?bookingId=${bookingId}`;
   const sig = twilio.getExpectedTwilioSignature(cfg.TWILIO_AUTH_TOKEN, `https://voice.example.test${path}`, params);
   return app.inject({
-    method: 'POST', url: path,
+    method: 'POST',
+    url: path,
     headers: { 'x-twilio-signature': sig, 'content-type': 'application/x-www-form-urlencoded' },
     payload: new URLSearchParams(params).toString(),
   });
@@ -100,7 +109,9 @@ describe('POST /backend/owner-answer', () => {
     expect((await postAnswer(app, yes)).statusCode).toBe(204);
     expect(order).toEqual(['link:b1', 'call:+233244123456:b1']);
     const twiml = await callbackTwiml(app, 'b1');
-    expect(twiml.body).toContain("welcomeGreeting=\"Hi, it&apos;s the RentUrRide AI assistant. Good news, the owner confirmed your Toyota Corolla 2019. I&apos;ve texted you the payment link.");
+    expect(twiml.body).toContain(
+      'welcomeGreeting="Hi, it&apos;s the RentUrRide AI assistant. Good news, the owner confirmed your Toyota Corolla 2019. I&apos;ve texted you the payment link.',
+    );
     expect(twiml.body).toContain('<Parameter name="role" value="renter"/>');
     expect(twiml.body).toContain('<Parameter name="callerPhone" value="+233244123456"/>');
   });
@@ -111,7 +122,9 @@ describe('POST /backend/owner-answer', () => {
     expect((await postAnswer(app, no)).statusCode).toBe(204);
     expect(order).toEqual(['call:+233244123456:b1']);
     const twiml = await callbackTwiml(app, 'b1');
-    expect(twiml.body).toContain("Sorry, the owner said the Toyota Corolla 2019 isn&apos;t free. Would you like me to look for another car?");
+    expect(twiml.body).toContain(
+      'Sorry, the owner said the Toyota Corolla 2019 isn&apos;t free. Would you like me to look for another car?',
+    );
   });
 
   it('expiredHoldGivesSorryCallback', async () => {
@@ -149,7 +162,12 @@ describe('POST /backend/owner-answer', () => {
   it('callbackTwimlRefusesUnsigned', async () => {
     const { app } = await setup();
     open = app;
-    const res = await app.inject({ method: 'POST', url: '/voice/callback?bookingId=b1', headers: { 'content-type': 'application/x-www-form-urlencoded' }, payload: 'CallSid=x' });
+    const res = await app.inject({
+      method: 'POST',
+      url: '/voice/callback?bookingId=b1',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      payload: 'CallSid=x',
+    });
     expect(res.statusCode).toBe(403);
   });
 });

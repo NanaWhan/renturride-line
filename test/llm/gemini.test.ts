@@ -84,7 +84,11 @@ describe('GeminiProvider', () => {
 
   it('keepsTheThoughtSignatureOfAFunctionCall', async () => {
     const { client } = fakeClient([
-      { candidates: [{ content: { parts: [{ functionCall: { id: 'fc-2', name: 'search_cars', args: {} }, thoughtSignature: 'c2lnLTI=' }] } }] },
+      {
+        candidates: [
+          { content: { parts: [{ functionCall: { id: 'fc-2', name: 'search_cars', args: {} }, thoughtSignature: 'c2lnLTI=' }] } },
+        ],
+      },
     ]);
     const events = await collect(new GeminiProvider(client, 'm').stream([], [searchTool], new AbortController().signal));
     expect(events[0]).toEqual({ type: 'tool_calls', calls: [{ id: 'fc-2', name: 'search_cars', args: {}, signature: 'c2lnLTI=' }] });

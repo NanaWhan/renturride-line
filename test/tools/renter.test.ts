@@ -5,21 +5,61 @@ import { markOwnerYes, renterTools } from '../../src/tools/renter.js';
 import { CallSession } from '../../src/agent/session.js';
 
 const corolla = {
-  vehicleId: 'v-corolla', companyId: 'c1', name: 'Toyota Corolla 2019', transmission: 'automatic', dailyRate: 450,
-  totalAmount: 900, location: 'East Legon', ownerPhone: '+233244000001', ownerAnswerRate: 0.8,
+  vehicleId: 'v-corolla',
+  companyId: 'c1',
+  name: 'Toyota Corolla 2019',
+  transmission: 'automatic',
+  dailyRate: 450,
+  totalAmount: 900,
+  location: 'East Legon',
+  ownerPhone: '+233244000001',
+  ownerAnswerRate: 0.8,
 };
-const fit = { ...corolla, vehicleId: 'v-fit', name: 'Honda Fit 2018', transmission: 'manual', dailyRate: 300, totalAmount: 600, location: null };
+const fit = {
+  ...corolla,
+  vehicleId: 'v-fit',
+  name: 'Honda Fit 2018',
+  transmission: 'manual',
+  dailyRate: 300,
+  totalAmount: 600,
+  location: null,
+};
 
 function fakeBackend(overrides: Partial<RenterBackend> = {}) {
   const calls: { method: string; args: unknown[] }[] = [];
   const backend: RenterBackend = {
-    searchCars: async (...args) => { calls.push({ method: 'searchCars', args }); return { ok: true, value: [corolla, fit] }; },
-    createHold: async (...args) => { calls.push({ method: 'createHold', args }); return { ok: true, value: { bookingId: 'b1', holdExpiresAt: '2026-12-07T10:30:00Z', totalAmount: 900 } }; },
-    paymentLink: async (...args) => { calls.push({ method: 'paymentLink', args }); return { ok: true, value: { paymentLink: 'https://pay.test/x', expiresAt: '2026-12-07T11:00:00Z' } }; },
-    ownerLink: async (...args) => { calls.push({ method: 'ownerLink', args }); return { ok: true, value: { linkExpiresAt: '2026-12-07T10:30:00Z' } }; },
+    searchCars: async (...args) => {
+      calls.push({ method: 'searchCars', args });
+      return { ok: true, value: [corolla, fit] };
+    },
+    createHold: async (...args) => {
+      calls.push({ method: 'createHold', args });
+      return { ok: true, value: { bookingId: 'b1', holdExpiresAt: '2026-12-07T10:30:00Z', totalAmount: 900 } };
+    },
+    paymentLink: async (...args) => {
+      calls.push({ method: 'paymentLink', args });
+      return { ok: true, value: { paymentLink: 'https://pay.test/x', expiresAt: '2026-12-07T11:00:00Z' } };
+    },
+    ownerLink: async (...args) => {
+      calls.push({ method: 'ownerLink', args });
+      return { ok: true, value: { linkExpiresAt: '2026-12-07T10:30:00Z' } };
+    },
     bookingsByPhone: async (...args) => {
       calls.push({ method: 'bookingsByPhone', args });
-      return { ok: true, value: [{ bookingId: 'b1', displayId: 'RR-1001', carName: 'Toyota Corolla 2019', start: '2026-12-11T10:00:00Z', end: '2026-12-13T18:00:00Z', status: 'pending', paid: false }] };
+      return {
+        ok: true,
+        value: [
+          {
+            bookingId: 'b1',
+            displayId: 'RR-1001',
+            carName: 'Toyota Corolla 2019',
+            start: '2026-12-11T10:00:00Z',
+            end: '2026-12-13T18:00:00Z',
+            status: 'pending',
+            paid: false,
+          },
+        ],
+      };
     },
     ...overrides,
   };
@@ -42,7 +82,12 @@ async function searched(backend: RenterBackend, s = session()) {
 
 describe('renter tools', () => {
   it('exposesTheFourRenterTools', () => {
-    expect(Object.keys(renterTools(fakeBackend().backend)).sort()).toEqual(['create_hold', 'get_booking_status', 'search_cars', 'send_payment_link']);
+    expect(Object.keys(renterTools(fakeBackend().backend)).sort()).toEqual([
+      'create_hold',
+      'get_booking_status',
+      'search_cars',
+      'send_payment_link',
+    ]);
   });
 
   it('searchResultIsSpeakable', async () => {
@@ -76,7 +121,17 @@ describe('renter tools', () => {
     const text = await tools.create_hold!.run({ option: 2, customerName: 'Ama Mensah', pickupArea: 'Osu' }, s);
     expect(calls.at(-1)).toEqual({
       method: 'createHold',
-      args: [{ vehicleId: 'v-fit', start: searchArgs.start, end: searchArgs.end, customerName: 'Ama Mensah', customerPhone: '+233244123456', pickupArea: 'Osu', idempotencyKey: 'CA1:v-fit' }],
+      args: [
+        {
+          vehicleId: 'v-fit',
+          start: searchArgs.start,
+          end: searchArgs.end,
+          customerName: 'Ama Mensah',
+          customerPhone: '+233244123456',
+          pickupArea: 'Osu',
+          idempotencyKey: 'CA1:v-fit',
+        },
+      ],
     });
     expect(text).toContain('Held the Honda Fit 2018 for 30 minutes');
     expect(s.facts.heldCar).toBe('Honda Fit 2018');
@@ -92,7 +147,9 @@ describe('renter tools', () => {
   it('createHoldRefusesUnknownOption', async () => {
     const { backend } = fakeBackend();
     const { tools, s } = await searched(backend);
-    expect(await tools.create_hold!.run({ option: 3, customerName: 'Ama', pickupArea: 'Osu' }, s)).toBe('Error: there is no option 3. Choose 1 to 2.');
+    expect(await tools.create_hold!.run({ option: 3, customerName: 'Ama', pickupArea: 'Osu' }, s)).toBe(
+      'Error: there is no option 3. Choose 1 to 2.',
+    );
   });
 
   it('createHoldAsksForPhoneWhenCallerIdIsNotAPhone', async () => {
@@ -201,10 +258,20 @@ describe('confirm_with_owner', () => {
     const { tools, s } = await held(f.owner);
     s.facts.ownerTarget = 'client:owner-demo';
     await tools.confirm_with_owner!.run({}, s, ctx().ctx);
-    expect(f.requests).toEqual([{
-      req: { bookingId: 'b1', renterCallSid: 'CA1', ownerTarget: 'client:owner-demo', car: 'Toyota Corolla 2019', start: searchArgs.start, end: searchArgs.end, area: 'Osu' },
-      timeoutMs: undefined,
-    }]);
+    expect(f.requests).toEqual([
+      {
+        req: {
+          bookingId: 'b1',
+          renterCallSid: 'CA1',
+          ownerTarget: 'client:owner-demo',
+          car: 'Toyota Corolla 2019',
+          start: searchArgs.start,
+          end: searchArgs.end,
+          area: 'Osu',
+        },
+        timeoutMs: undefined,
+      },
+    ]);
   });
 
   it('yesMarksOwnerYesSoTheLinkCanBeSent', async () => {
@@ -227,7 +294,7 @@ describe('confirm_with_owner', () => {
     const b = fakeBackend();
     const { tools, s } = await held(fakeOwner({ outcome: 'no_answer' }).owner, b.backend);
     expect(await tools.confirm_with_owner!.run({}, s, ctx().ctx)).toBe(
-      "The owner did not answer, so I texted them a link to confirm. Offer the caller two choices: pick another car now, or hang up and get a call back as soon as the owner answers (call schedule_callback).",
+      'The owner did not answer, so I texted them a link to confirm. Offer the caller two choices: pick another car now, or hang up and get a call back as soon as the owner answers (call schedule_callback).',
     );
     expect(b.calls.at(-1)).toEqual({ method: 'ownerLink', args: ['b1'] });
   });
@@ -242,7 +309,11 @@ describe('confirm_with_owner', () => {
   });
 
   it('noAnswerWhenOwnerLinkThrowsOffersAnotherCar', async () => {
-    const b = fakeBackend({ ownerLink: async () => { throw new Error('Backend returned 502'); } });
+    const b = fakeBackend({
+      ownerLink: async () => {
+        throw new Error('Backend returned 502');
+      },
+    });
     const { tools, s } = await held(fakeOwner({ outcome: 'no_answer' }).owner, b.backend);
     expect(await tools.confirm_with_owner!.run({}, s, ctx().ctx)).toBe(
       'The owner did not answer in time. Offer the caller another option from the search.',
@@ -318,4 +389,3 @@ describe('confirm_with_owner', () => {
     expect(await tools.send_payment_link!.run({}, s)).toBe('Payment link sent by text message to the caller.');
   });
 });
-

@@ -1,7 +1,11 @@
 import { z } from 'zod';
 import type { Config } from '../config.js';
 
-export type Failure = { ok: false; code: string; message?: string };
+export interface Failure {
+  ok: false;
+  code: string;
+  message?: string;
+}
 export type Result<T> = { ok: true; value: T } | Failure;
 
 export class BackendError extends Error {
@@ -46,15 +50,15 @@ const booking = z.object({
 });
 export type VoiceBooking = z.infer<typeof booking>;
 
-export type SearchQuery = {
+export interface SearchQuery {
   start: string;
   end: string;
   area?: string;
   transmission?: 'automatic' | 'manual';
   maxDailyRate?: number;
-};
+}
 
-export type CreateHoldRequest = {
+export interface CreateHoldRequest {
   vehicleId: string;
   start: string;
   end: string;
@@ -62,9 +66,13 @@ export type CreateHoldRequest = {
   customerPhone: string;
   pickupArea: string;
   idempotencyKey: string;
-};
+}
 
-export type OwnerAnswerBody = { outcome: 'yes' | 'no' | 'no_answer'; channel: 'call' | 'sms_link'; busyUntil?: string };
+export interface OwnerAnswerBody {
+  outcome: 'yes' | 'no' | 'no_answer';
+  channel: 'call' | 'sms_link';
+  busyUntil?: string;
+}
 
 export class BackendClient {
   constructor(
@@ -132,7 +140,7 @@ export class BackendClient {
     }
 
     const text = await response.text();
-    let json: unknown = undefined;
+    let json: unknown;
     try {
       json = text === '' ? undefined : JSON.parse(text);
     } catch {

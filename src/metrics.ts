@@ -2,7 +2,7 @@ import { appendFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { CallRole } from './agent/session.js';
 
-export type TurnLog = {
+export interface TurnLog {
   callSid: string;
   role: CallRole;
   turn: number;
@@ -13,7 +13,7 @@ export type TurnLog = {
   toolRounds: number;
   interrupted: boolean;
   error?: string;
-};
+}
 
 export async function logTurn(entry: TurnLog, options: { dir?: string; now?: Date } = {}): Promise<void> {
   const dir = options.dir ?? 'logs';

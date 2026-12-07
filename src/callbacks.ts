@@ -12,7 +12,9 @@ export function validCallbackSignature(secret: string, body: Buffer, signature: 
 
 export function callbackGreeting(kind: CallbackKind, car: string): string {
   const intro = "Hi, it's the RentUrRide AI assistant.";
-  if (kind === 'yes') return `${intro} Good news, the owner confirmed your ${car}. I've texted you the payment link. Anything else I can help with?`;
-  if (kind === 'expired') return `${intro} Sorry, your hold on the ${car} ran out before the owner answered. Would you like me to look for another car?`;
+  if (kind === 'yes')
+    return `${intro} Good news, the owner confirmed your ${car}. I've texted you the payment link. Anything else I can help with?`;
+  if (kind === 'expired')
+    return `${intro} Sorry, your hold on the ${car} ran out before the owner answered. Would you like me to look for another car?`;
   return `${intro} Sorry, the owner said the ${car} isn't free. Would you like me to look for another car?`;
 }

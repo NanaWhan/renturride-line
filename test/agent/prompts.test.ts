@@ -54,4 +54,3 @@ describe('systemPromptFor', () => {
     expect(systemPromptFor('renter', now)).toMatch(/confirm_with_owner/);
   });
 });
-

@@ -2,7 +2,7 @@ import type { BackendClient } from './backend/client.js';
 
 export type OwnerResult = { outcome: 'yes' } | { outcome: 'no'; busyUntil?: string } | { outcome: 'no_answer' };
 
-export type OwnerRequest = {
+export interface OwnerRequest {
   bookingId: string;
   renterCallSid: string;
   ownerTarget: string;
@@ -10,9 +10,11 @@ export type OwnerRequest = {
   start: string;
   end: string;
   area: string;
-};
+}
 
-export type ResolveResult = { status: 'recorded' | 'duplicate' | 'moved_on' | 'failed' | 'unknown' };
+export interface ResolveResult {
+  status: 'recorded' | 'duplicate' | 'moved_on' | 'failed' | 'unknown';
+}
 
 export type CoordinatorBackend = Pick<BackendClient, 'ownerAnswer' | 'paymentLink'>;
 
@@ -25,7 +27,7 @@ export interface CoordinatorDeps {
   forgetAfterMs?: number;
 }
 
-type Entry = {
+interface Entry {
   request: OwnerRequest;
   waiting: Promise<OwnerResult>;
   settle(result: OwnerResult): void;
@@ -35,11 +37,15 @@ type Entry = {
   final: boolean;
   callback: Callback | undefined;
   timer: ReturnType<typeof setTimeout> | undefined;
-};
+}
 
 export type CallbackKind = 'yes' | 'no' | 'expired';
 
-export type Callback = { target: string; car: string; kind?: CallbackKind };
+export interface Callback {
+  target: string;
+  car: string;
+  kind?: CallbackKind;
+}
 
 export type LinkAnswerStatus = 'called_back' | 'no_callback' | 'failed';
 
@@ -80,7 +86,7 @@ export class Coordinator {
       entry.settle({ outcome: 'no_answer' });
       void this.resolve(request.bookingId, { outcome: 'no_answer' });
     }, timeoutMs);
-    setTimeout(() => this.forget(request.bookingId), this.deps.forgetAfterMs ?? 2 * 60 * 60 * 1000).unref?.();
+    setTimeout(() => this.forget(request.bookingId), this.deps.forgetAfterMs ?? 2 * 60 * 60 * 1000).unref();
 
     if (request.ownerTarget === SIMULATED_OWNER_TARGET) {
       setTimeout(() => void this.resolve(request.bookingId, { outcome: 'yes' }), this.deps.simulatedYesMs ?? 8000);
@@ -88,7 +94,11 @@ export class Coordinator {
       this.deps.placeCall(request.ownerTarget, request.bookingId).then(
         (callSid) => this.ownerCalls.set(callSid, request.bookingId),
         (error: unknown) => {
-          this.deps.log({ event: 'owner_call_failed', bookingId: request.bookingId, message: error instanceof Error ? error.message : String(error) });
+          this.deps.log({
+            event: 'owner_call_failed',
+            bookingId: request.bookingId,
+            message: error instanceof Error ? error.message : String(error),
+          });
           entry.settle({ outcome: 'no_answer' });
           void this.resolve(request.bookingId, { outcome: 'no_answer' });
         },
@@ -118,7 +128,12 @@ export class Coordinator {
     } catch (error) {
       if (result.outcome === 'no_answer') entry.noAnswerRecorded = false;
       else entry.final = false;
-      this.deps.log({ event: 'owner_answer_failed', bookingId, outcome: result.outcome, message: error instanceof Error ? error.message : String(error) });
+      this.deps.log({
+        event: 'owner_answer_failed',
+        bookingId,
+        outcome: result.outcome,
+        message: error instanceof Error ? error.message : String(error),
+      });
       return { status: 'failed' };
     }
     if (!recorded.ok) {
@@ -196,7 +211,9 @@ export class Coordinator {
   private async sendLinkDirectly(bookingId: string): Promise<void> {
     try {
       const link = await this.deps.backend.paymentLink(bookingId);
-      this.deps.log(link.ok ? { event: 'payment_link_sent_after_late_yes', bookingId } : { event: 'payment_link_refused', bookingId, code: link.code });
+      this.deps.log(
+        link.ok ? { event: 'payment_link_sent_after_late_yes', bookingId } : { event: 'payment_link_refused', bookingId, code: link.code },
+      );
     } catch (error) {
       this.deps.log({ event: 'payment_link_failed', bookingId, message: error instanceof Error ? error.message : String(error) });
     }

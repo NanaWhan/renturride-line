@@ -20,7 +20,10 @@ function twilioCreateCall(cfg: Config): CreateCall {
   return (params) => client.calls.create(params);
 }
 
-export function ownerCallPlacer(cfg: Config, create: CreateCall = twilioCreateCall(cfg)): (target: string, bookingId: string) => Promise<string> {
+export function ownerCallPlacer(
+  cfg: Config,
+  create: CreateCall = twilioCreateCall(cfg),
+): (target: string, bookingId: string) => Promise<string> {
   return async (target, bookingId) => {
     if (!CALLABLE.test(target)) throw new Error(`${target} is not a callable owner target`);
     const call = await create({
@@ -37,7 +40,10 @@ export function ownerCallPlacer(cfg: Config, create: CreateCall = twilioCreateCa
   };
 }
 
-export function renterCallbackPlacer(cfg: Config, create: CreateCall = twilioCreateCall(cfg)): (target: string, bookingId: string) => Promise<string> {
+export function renterCallbackPlacer(
+  cfg: Config,
+  create: CreateCall = twilioCreateCall(cfg),
+): (target: string, bookingId: string) => Promise<string> {
   return async (target, bookingId) => {
     if (!CALLABLE.test(target)) throw new Error(`${target} is not a callable renter`);
     const call = await create({
@@ -50,4 +56,3 @@ export function renterCallbackPlacer(cfg: Config, create: CreateCall = twilioCre
     return call.sid;
   };
 }
-

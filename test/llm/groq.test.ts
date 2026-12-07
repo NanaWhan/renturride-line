@@ -62,7 +62,11 @@ describe('GroqProvider', () => {
       messages: [
         { role: 'system', content: 'You are an AI assistant.' },
         { role: 'user', content: 'Car in Osu' },
-        { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'search_cars', arguments: '{"area":"Osu"}' } }] },
+        {
+          role: 'assistant',
+          content: null,
+          tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'search_cars', arguments: '{"area":"Osu"}' } }],
+        },
         { role: 'tool', tool_call_id: 'call_1', content: '[]' },
       ],
     });

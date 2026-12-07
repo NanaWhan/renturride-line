@@ -3,12 +3,7 @@ import type { Config } from '../config.js';
 export const RENTER_GREETING = "Hi, you've reached RentUrRide. I'm an AI assistant. What car do you need, and when?";
 
 export function escapeXml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
 }
 
 export function renterTwiml(cfg: Config, params: Record<string, string>, greeting: string = RENTER_GREETING): string {

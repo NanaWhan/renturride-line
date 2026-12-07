@@ -1,49 +1,101 @@
 <!doctype html>
 <html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>RentUrRide Line demo</title>
-<style>
-  body { font-family: system-ui, sans-serif; margin: 0; padding: 1.5rem; background: #f6f7f9; color: #1c1f24; }
-  h1 { font-size: 1.1rem; margin: 0 0 1.5rem; line-height: 1.4; }
-  .phones { display: flex; flex-wrap: wrap; gap: 1.5rem; }
-  .phone { flex: 1 1 18rem; background: #fff; border: 1px solid #d5d9df; border-radius: 12px; padding: 1.25rem; }
-  .phone h2 { font-size: 1rem; margin: 0 0 0.75rem; }
-  .status { min-height: 1.5rem; margin: 0.75rem 0; font-weight: 600; }
-  .error { color: #b3261e; }
-  .note { font-size: 0.85rem; color: #555b66; margin: 0.5rem 0 0; }
-  button { font: inherit; padding: 0.6rem 1.1rem; margin: 0 0.5rem 0.5rem 0; border-radius: 8px; border: 1px solid #1c1f24; background: #1c1f24; color: #fff; cursor: pointer; }
-  button:disabled { opacity: 0.4; cursor: not-allowed; }
-  button.secondary { background: #fff; color: #1c1f24; }
-  [hidden] { display: none; }
-</style>
-</head>
-<body>
-<h1 id="banner">RentUrRide Line demo. You are talking to an AI assistant. The cars are demo cars and payments use Paystack test mode.</h1>
-<div class="phones">
-  <section class="phone" id="renter-panel">
-    <h2>Renter phone</h2>
-    <button id="renter-call" type="button">Call</button>
-    <button id="renter-hangup" class="secondary" type="button" disabled>Hang up</button>
-    <p class="status" id="renter-status">Ready</p>
-    <p class="note">Your browser will ask for the microphone when you press Call.</p>
-  </section>
-  <section class="phone" id="owner-panel">
-    <h2>Owner phone</h2>
-    <p class="status" id="owner-status">Connecting</p>
-    <div id="owner-incoming" hidden>
-      <button id="owner-answer" type="button">Answer</button>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>RentUrRide Line demo</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        margin: 0;
+        padding: 1.5rem;
+        background: #f6f7f9;
+        color: #1c1f24;
+      }
+      h1 {
+        font-size: 1.1rem;
+        margin: 0 0 1.5rem;
+        line-height: 1.4;
+      }
+      .phones {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 1.5rem;
+      }
+      .phone {
+        flex: 1 1 18rem;
+        background: #fff;
+        border: 1px solid #d5d9df;
+        border-radius: 12px;
+        padding: 1.25rem;
+      }
+      .phone h2 {
+        font-size: 1rem;
+        margin: 0 0 0.75rem;
+      }
+      .status {
+        min-height: 1.5rem;
+        margin: 0.75rem 0;
+        font-weight: 600;
+      }
+      .error {
+        color: #b3261e;
+      }
+      .note {
+        font-size: 0.85rem;
+        color: #555b66;
+        margin: 0.5rem 0 0;
+      }
+      button {
+        font: inherit;
+        padding: 0.6rem 1.1rem;
+        margin: 0 0.5rem 0.5rem 0;
+        border-radius: 8px;
+        border: 1px solid #1c1f24;
+        background: #1c1f24;
+        color: #fff;
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+      }
+      button.secondary {
+        background: #fff;
+        color: #1c1f24;
+      }
+      [hidden] {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <h1 id="banner">
+      RentUrRide Line demo. You are talking to an AI assistant. The cars are demo cars and payments use Paystack test mode.
+    </h1>
+    <div class="phones">
+      <section class="phone" id="renter-panel">
+        <h2>Renter phone</h2>
+        <button id="renter-call" type="button">Call</button>
+        <button id="renter-hangup" class="secondary" type="button" disabled>Hang up</button>
+        <p class="status" id="renter-status">Ready</p>
+        <p class="note">Your browser will ask for the microphone when you press Call.</p>
+      </section>
+      <section class="phone" id="owner-panel">
+        <h2>Owner phone</h2>
+        <p class="status" id="owner-status">Connecting</p>
+        <div id="owner-incoming" hidden>
+          <button id="owner-answer" type="button">Answer</button>
+        </div>
+        <div id="owner-keypad" hidden>
+          <button id="owner-key-1" type="button">1</button>
+          <button id="owner-key-2" type="button">2</button>
+          <button id="owner-hangup" class="secondary" type="button">Hang up</button>
+        </div>
+        <p class="note">When the assistant calls the car owner, this phone rings. Press 1 to say yes or 2 to say no.</p>
+      </section>
     </div>
-    <div id="owner-keypad" hidden>
-      <button id="owner-key-1" type="button">1</button>
-      <button id="owner-key-2" type="button">2</button>
-      <button id="owner-hangup" class="secondary" type="button">Hang up</button>
-    </div>
-    <p class="note">When the assistant calls the car owner, this phone rings. Press 1 to say yes or 2 to say no.</p>
-  </section>
-</div>
-<script src="https://cdn.jsdelivr.net/npm/@twilio/voice-sdk@2.19.1/dist/twilio.min.js"></script>
-<script src="/demo.js"></script>
-</body>
+    <script src="https://cdn.jsdelivr.net/npm/@twilio/voice-sdk@2.19.1/dist/twilio.min.js"></script>
+    <script src="/demo.js"></script>
+  </body>
 </html>

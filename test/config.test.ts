@@ -12,11 +12,11 @@ describe('loadConfig', () => {
 
   it('throws naming every missing required key', () => {
     const { GROQ_API_KEY: _g, VOICE_SERVICE_TOKEN: _v, ...rest } = testEnv;
-    expect(() => loadConfig(rest)).toThrowError(/GROQ_API_KEY.*VOICE_SERVICE_TOKEN|VOICE_SERVICE_TOKEN.*GROQ_API_KEY/s);
+    expect(() => loadConfig(rest)).toThrow(/GROQ_API_KEY.*VOICE_SERVICE_TOKEN|VOICE_SERVICE_TOKEN.*GROQ_API_KEY/s);
   });
 
   it('rejects an owner target that is not simulated, E.164 or a client id', () => {
-    expect(() => loadConfig({ ...testEnv, OWNER_TARGET_FOR_PHONE_CALLERS: '0244123456' })).toThrowError(/OWNER_TARGET_FOR_PHONE_CALLERS/);
+    expect(() => loadConfig({ ...testEnv, OWNER_TARGET_FOR_PHONE_CALLERS: '0244123456' })).toThrow(/OWNER_TARGET_FOR_PHONE_CALLERS/);
   });
 });
 
@@ -24,7 +24,13 @@ describe('loadChatConfig', async () => {
   const { loadChatConfig } = await import('../src/config.js');
 
   it('needsOnlyModelAndBackendKeys', () => {
-    const cfg = loadChatConfig({ GROQ_API_KEY: 'g', GEMINI_API_KEY: 'm', GEMINI_MODEL: 'flash', BACKEND_BASE_URL: 'http://localhost:5000', VOICE_SERVICE_TOKEN: 't' });
+    const cfg = loadChatConfig({
+      GROQ_API_KEY: 'g',
+      GEMINI_API_KEY: 'm',
+      GEMINI_MODEL: 'flash',
+      BACKEND_BASE_URL: 'http://localhost:5000',
+      VOICE_SERVICE_TOKEN: 't',
+    });
     expect(cfg.GROQ_MODEL).toBe('openai/gpt-oss-120b');
   });
 

@@ -6,7 +6,10 @@ import { spokenDateTime } from '../speech.js';
 
 export type OwnerCoordinator = Pick<Coordinator, 'resolve'>;
 
-export type CallIo = { say(text: string): void; end(): void };
+export interface CallIo {
+  say(text: string): void;
+  end(): void;
+}
 
 export const OWNER_LINES = {
   askWhenFree: "Okay. When will it be free again? You can say a date, or press 2 again if you're not sure.",
@@ -34,7 +37,11 @@ export function lineFor(outcome: OwnerResult['outcome'], status: ResolveResult['
   return OWNER_LINES.thanksNoAnswer;
 }
 
-type KeyState = { awaitingBusyUntil: boolean; misses: number; done: boolean };
+interface KeyState {
+  awaitingBusyUntil: boolean;
+  misses: number;
+  done: boolean;
+}
 const keyStates = new WeakMap<CallSession, KeyState>();
 
 function keyStateOf(session: CallSession): KeyState {
@@ -96,7 +103,8 @@ export function ownerTools(coordinator: OwnerCoordinator): ToolRegistry {
     record_owner_answer: {
       spec: {
         name: 'record_owner_answer',
-        description: "Record the owner's answer: yes (car is free), no (not free, with busyUntil if they said when), or no_answer (still unclear after asking twice).",
+        description:
+          "Record the owner's answer: yes (car is free), no (not free, with busyUntil if they said when), or no_answer (still unclear after asking twice).",
         parameters: {
           type: 'object',
           properties: {

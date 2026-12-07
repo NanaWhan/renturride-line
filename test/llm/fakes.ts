@@ -34,9 +34,7 @@ export async function collect(iterable: AsyncIterable<StreamEvent>): Promise<Str
   return events;
 }
 
-export async function collectUntilError(
-  iterable: AsyncIterable<StreamEvent>,
-): Promise<{ events: StreamEvent[]; error: unknown }> {
+export async function collectUntilError(iterable: AsyncIterable<StreamEvent>): Promise<{ events: StreamEvent[]; error: unknown }> {
   const events: StreamEvent[] = [];
   try {
     for await (const event of iterable) events.push(event);

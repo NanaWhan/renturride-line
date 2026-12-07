@@ -17,7 +17,8 @@ describe('server', async () => {
     const body = { CallSid: 'CA1', From: '+233244000000' };
     const sig = twilio.getExpectedTwilioSignature(cfg.TWILIO_AUTH_TOKEN, 'https://voice.example.test/voice/incoming', body);
     const res = await app.inject({
-      method: 'POST', url: '/voice/incoming',
+      method: 'POST',
+      url: '/voice/incoming',
       headers: { 'x-twilio-signature': sig, 'content-type': 'application/x-www-form-urlencoded' },
       payload: new URLSearchParams(body).toString(),
     });
@@ -28,7 +29,8 @@ describe('server', async () => {
 
   it('refuses an unsigned incoming call', async () => {
     const res = await app.inject({
-      method: 'POST', url: '/voice/incoming',
+      method: 'POST',
+      url: '/voice/incoming',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       payload: 'CallSid=CA1',
     });

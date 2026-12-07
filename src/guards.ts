@@ -6,7 +6,10 @@ const HOUR_MS = 60 * 60 * 1000;
 export class CallRateLimiter {
   private readonly calls = new Map<string, number[]>();
 
-  constructor(private readonly limit = CALLS_PER_HOUR, private readonly windowMs = HOUR_MS) {}
+  constructor(
+    private readonly limit = CALLS_PER_HOUR,
+    private readonly windowMs = HOUR_MS,
+  ) {}
 
   allow(caller: string, now = Date.now()): boolean {
     const recent = (this.calls.get(caller) ?? []).filter((t) => now - t < this.windowMs);

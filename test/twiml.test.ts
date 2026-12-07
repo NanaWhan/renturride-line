@@ -6,7 +6,7 @@ describe('renterTwiml', () => {
   const xml = renterTwiml(testConfig(), { callerName: 'Ama & "Kofi" <x>' });
 
   it('discloses the AI assistant in the greeting', () => {
-    expect(xml).toContain("I&apos;m an AI assistant");
+    expect(xml).toContain('I&apos;m an AI assistant');
   });
 
   it('points Conversation Relay at the wss websocket and connect action', () => {

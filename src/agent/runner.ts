@@ -5,11 +5,21 @@ import type { CallSession } from './session.js';
 
 export type { TurnLog } from '../metrics.js';
 
-export type ToolContext = { say(text: string): void; signal: AbortSignal };
+export interface ToolContext {
+  say(text: string): void;
+  signal: AbortSignal;
+}
 
-export type ToolRegistry = Record<string, { spec: ToolSpec; run(args: Record<string, unknown>, session: CallSession, ctx?: ToolContext): Promise<string> }>;
+export type ToolRegistry = Record<
+  string,
+  { spec: ToolSpec; run(args: Record<string, unknown>, session: CallSession, ctx?: ToolContext): string | Promise<string> }
+>;
 
-export type RelayText = { type: 'text'; token: string; last: boolean };
+export interface RelayText {
+  type: 'text';
+  token: string;
+  last: boolean;
+}
 
 export interface RunTurnOptions {
   system: string;
@@ -55,6 +65,7 @@ export async function runTurn(
   let toolRounds = 0;
   let error: string | undefined;
 
+  const isAborted = (): boolean => signal.aborted;
   const speak = (token: string) => {
     sentAny = true;
     lastSpokeAt = Date.now();
@@ -121,7 +132,7 @@ export async function runTurn(
       session.history.push({ role: 'assistant', toolCalls: calls });
       for (const call of calls) {
         const content = await runTool(tools, call, session, toolContext);
-        if (signal.aborted) return;
+        if (isAborted()) return;
         session.history.push({ role: 'tool', toolCallId: call.id, name: call.name, content });
       }
     }

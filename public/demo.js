@@ -1,7 +1,9 @@
 (function () {
   'use strict';
 
-  var $ = function (id) { return document.getElementById(id); };
+  var $ = function (id) {
+    return document.getElementById(id);
+  };
 
   function setStatus(el, text, isError) {
     el.textContent = text;
@@ -13,15 +15,20 @@
   function fetchToken(role) {
     var url = '/token?role=' + role + (pair ? '&pair=' + pair : '');
     return fetch(url, { cache: 'no-store' }).then(function (res) {
-      return res.json().catch(function () { return {}; }).then(function (body) {
-        if (res.ok) {
-          if (role === 'renter') pair = body.pair;
-          return body.token;
-        }
-        if (res.status === 503) throw new Error('The demo is not set up on this server yet.');
-        if (res.status === 429) throw new Error('Too many demo sessions from your network. Please try again later.');
-        throw new Error('Could not get a demo token (' + (body.error || res.status) + ').');
-      });
+      return res
+        .json()
+        .catch(function () {
+          return {};
+        })
+        .then(function (body) {
+          if (res.ok) {
+            if (role === 'renter') pair = body.pair;
+            return body.token;
+          }
+          if (res.status === 503) throw new Error('The demo is not set up on this server yet.');
+          if (res.status === 429) throw new Error('Too many demo sessions from your network. Please try again later.');
+          throw new Error('Could not get a demo token (' + (body.error || res.status) + ').');
+        });
     });
   }
 
@@ -30,7 +37,7 @@
     callButton: $('renter-call'),
     hangupButton: $('renter-hangup'),
     device: null,
-    call: null
+    call: null,
   };
 
   function renterIdle(text, isError) {
@@ -56,10 +63,18 @@
       .then(function (call) {
         renter.call = call;
         renter.hangupButton.disabled = false;
-        call.on('accept', function () { setStatus(renter.status, 'Connected. Say hello to the assistant.', false); });
-        call.on('disconnect', function () { renterIdle('Call ended', false); });
-        call.on('cancel', function () { renterIdle('Call ended', false); });
-        call.on('error', function (error) { renterIdle('Call error: ' + error.message, true); });
+        call.on('accept', function () {
+          setStatus(renter.status, 'Connected. Say hello to the assistant.', false);
+        });
+        call.on('disconnect', function () {
+          renterIdle('Call ended', false);
+        });
+        call.on('cancel', function () {
+          renterIdle('Call ended', false);
+        });
+        call.on('error', function (error) {
+          renterIdle('Call error: ' + error.message, true);
+        });
       })
       .catch(function (error) {
         renterIdle(error.message || String(error), true);
@@ -77,7 +92,7 @@
     keypad: $('owner-keypad'),
     answerButton: $('owner-answer'),
     device: null,
-    call: null
+    call: null,
   };
 
   function ownerIdle(text, isError) {
@@ -89,14 +104,22 @@
 
   function ownerAttach(call) {
     owner.call = call;
-    call.on('cancel', function () { ownerIdle('Waiting for calls', false); });
-    call.on('disconnect', function () { ownerIdle('Waiting for calls', false); });
-    call.on('error', function (error) { ownerIdle('Call error: ' + error.message, true); });
+    call.on('cancel', function () {
+      ownerIdle('Waiting for calls', false);
+    });
+    call.on('disconnect', function () {
+      ownerIdle('Waiting for calls', false);
+    });
+    call.on('error', function (error) {
+      ownerIdle('Call error: ' + error.message, true);
+    });
   }
 
   function ownerStart() {
     fetchToken('renter')
-      .then(function () { return fetchToken('owner'); })
+      .then(function () {
+        return fetchToken('owner');
+      })
       .then(function (token) {
         owner.device = new Twilio.Device(token, { logLevel: 'error' });
         owner.device.on('error', function (error) {
@@ -104,7 +127,9 @@
         });
         owner.device.on('tokenWillExpire', function () {
           fetchToken('owner')
-            .then(function (fresh) { owner.device.updateToken(fresh); })
+            .then(function (fresh) {
+              owner.device.updateToken(fresh);
+            })
             .catch(function (error) {
               setStatus(owner.status, 'Could not refresh the owner phone: ' + (error.message || String(error)), true);
             });

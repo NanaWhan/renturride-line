@@ -1,11 +1,20 @@
-export type ToolCall = { id: string; name: string; args: Record<string, unknown>; signature?: string };
+export interface ToolCall {
+  id: string;
+  name: string;
+  args: Record<string, unknown>;
+  signature?: string;
+}
 
 export type ChatMessage =
   | { role: 'system' | 'user' | 'assistant'; content: string }
   | { role: 'assistant'; toolCalls: ToolCall[] }
   | { role: 'tool'; toolCallId: string; name: string; content: string };
 
-export type ToolSpec = { name: string; description: string; parameters: object };
+export interface ToolSpec {
+  name: string;
+  description: string;
+  parameters: object;
+}
 
 export type StreamEvent =
   | { type: 'text'; delta: string }
@@ -29,7 +38,7 @@ export class QuotaExhaustedError extends Error {
 
 export function httpStatusOf(error: unknown): number | undefined {
   if (typeof error === 'object' && error !== null && 'status' in error) {
-    const status = (error as { status: unknown }).status;
+    const status = error.status;
     if (typeof status === 'number') return status;
   }
   return undefined;

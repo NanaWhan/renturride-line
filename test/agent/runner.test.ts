@@ -68,15 +68,30 @@ describe('runTurn', () => {
       [{ type: 'text', delta: 'ok' }, done],
     ]);
     await runTurn(t.session, provider, t.tools, t.send, t.opts);
-    expect(t.session.history).toContainEqual({ role: 'tool', toolCallId: 'x', name: 'launch_rocket', content: 'Error: no tool named launch_rocket.' });
+    expect(t.session.history).toContainEqual({
+      role: 'tool',
+      toolCallId: 'x',
+      name: 'launch_rocket',
+      content: 'Error: no tool named launch_rocket.',
+    });
   });
 
   it('toolErrorBecomesResultText', async () => {
     const t = setup();
-    t.tools.search_cars = { spec: searchSpec, run: async () => { throw new Error('backend down'); } };
+    t.tools.search_cars = {
+      spec: searchSpec,
+      run: async () => {
+        throw new Error('backend down');
+      },
+    };
     const provider = new ReplayProvider([toolTurn(), [{ type: 'text', delta: 'ok' }, done]]);
     await runTurn(t.session, provider, t.tools, t.send, t.opts);
-    expect(t.session.history).toContainEqual({ role: 'tool', toolCallId: 'c1', name: 'search_cars', content: 'Error: search_cars failed: backend down' });
+    expect(t.session.history).toContainEqual({
+      role: 'tool',
+      toolCallId: 'c1',
+      name: 'search_cars',
+      content: 'Error: search_cars failed: backend down',
+    });
   });
 
   it('apologisesWhenProviderFails', async () => {
@@ -90,7 +105,9 @@ describe('runTurn', () => {
 
   it('quotaExhaustedSpeaksAndEnds', async () => {
     const t = setup();
-    const provider = new ScriptedProvider('groq', [{ type: 'throw', error: new QuotaExhaustedError('groq and gemini are both rate limited') }]);
+    const provider = new ScriptedProvider('groq', [
+      { type: 'throw', error: new QuotaExhaustedError('groq and gemini are both rate limited') },
+    ]);
     await runTurn(t.session, provider, t.tools, t.send, t.opts);
     expect(t.text()).toBe(QUOTA_EXHAUSTED);
     expect(QUOTA_EXHAUSTED).toBe('Sorry, our assistant is very busy right now. Please call back in a minute.');
@@ -130,25 +147,47 @@ describe('runTurn', () => {
   it('logsMsToFirstToken', async () => {
     vi.useFakeTimers();
     const t = setup();
-    const provider = new ScriptedProvider('groq', [{ type: 'wait', ms: 700 }, { type: 'text', delta: 'Hi' }, { type: 'done', usage: { inputTokens: 50, outputTokens: 3 } }]);
+    const provider = new ScriptedProvider('groq', [
+      { type: 'wait', ms: 700 },
+      { type: 'text', delta: 'Hi' },
+      { type: 'done', usage: { inputTokens: 50, outputTokens: 3 } },
+    ]);
     const turn = runTurn(t.session, provider, t.tools, t.send, t.opts);
     await vi.advanceTimersByTimeAsync(700);
     await turn;
     expect(t.logs).toEqual([
-      { callSid: 'CA1', role: 'renter', turn: 1, provider: 'groq', msToFirstToken: 700, inputTokens: 50, outputTokens: 3, toolRounds: 0, interrupted: false },
+      {
+        callSid: 'CA1',
+        role: 'renter',
+        turn: 1,
+        provider: 'groq',
+        msToFirstToken: 700,
+        inputTokens: 50,
+        outputTokens: 3,
+        toolRounds: 0,
+        interrupted: false,
+      },
     ]);
   });
 
   it('stripsMarkdownSymbolsBeforeSpeaking', async () => {
     const t = setup();
-    const provider = new ScriptedProvider('groq', [{ type: 'text', delta: '**Option one:** ' }, { type: 'text', delta: 'Corolla `450` #1 • Kofi_Mensah' }, done]);
+    const provider = new ScriptedProvider('groq', [
+      { type: 'text', delta: '**Option one:** ' },
+      { type: 'text', delta: 'Corolla `450` #1 • Kofi_Mensah' },
+      done,
+    ]);
     await runTurn(t.session, provider, t.tools, t.send, t.opts);
     expect(t.text()).toBe('Option one: Corolla 450 1  Kofi Mensah');
   });
 
   it('logsTheProviderThatActuallyAnswered', async () => {
     const t = setup();
-    const provider = new ScriptedProvider('groq', [{ type: 'switched', to: 'gemini' }, { type: 'text', delta: 'Hi' }, { type: 'done', usage: { inputTokens: 5, outputTokens: 1 } }]);
+    const provider = new ScriptedProvider('groq', [
+      { type: 'switched', to: 'gemini' },
+      { type: 'text', delta: 'Hi' },
+      { type: 'done', usage: { inputTokens: 5, outputTokens: 1 } },
+    ]);
     await runTurn(t.session, provider, t.tools, t.send, t.opts);
     expect(t.text()).toBe('Hi');
     expect(t.logs[0]).toMatchObject({ provider: 'gemini', inputTokens: 5 });
@@ -156,7 +195,10 @@ describe('runTurn', () => {
 
   it('logsTheFallbackProviderWhenItFails', async () => {
     const t = setup();
-    const provider = new ScriptedProvider('groq', [{ type: 'switched', to: 'gemini' }, { type: 'throw', error: new Error('gemini 400') }]);
+    const provider = new ScriptedProvider('groq', [
+      { type: 'switched', to: 'gemini' },
+      { type: 'throw', error: new Error('gemini 400') },
+    ]);
     await runTurn(t.session, provider, t.tools, t.send, t.opts);
     expect(t.logs[0]).toMatchObject({ provider: 'gemini', error: 'gemini 400' });
   });
@@ -164,7 +206,12 @@ describe('runTurn', () => {
   it('abortedTurnStopsSending', async () => {
     vi.useFakeTimers();
     const t = setup();
-    const provider = new ScriptedProvider('groq', [{ type: 'text', delta: 'Hel' }, { type: 'wait', ms: 500 }, { type: 'text', delta: 'lo' }, done]);
+    const provider = new ScriptedProvider('groq', [
+      { type: 'text', delta: 'Hel' },
+      { type: 'wait', ms: 500 },
+      { type: 'text', delta: 'lo' },
+      done,
+    ]);
     const turn = runTurn(t.session, provider, t.tools, t.send, t.opts);
     await vi.advanceTimersByTimeAsync(100);
     t.session.abort();

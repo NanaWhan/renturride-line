@@ -36,7 +36,10 @@ function deps(provider: LlmProvider, events: unknown[] = []): RelayDeps {
 }
 
 const setupMsg = (role?: string) => ({
-  type: 'setup', callSid: 'CA1', from: '+233244000000', to: '+15550000000',
+  type: 'setup',
+  callSid: 'CA1',
+  from: '+233244000000',
+  to: '+15550000000',
   customParameters: role === undefined ? {} : { role },
 });
 const prompt = (text: string) => ({ type: 'prompt', voicePrompt: text, lang: 'en-US', last: true });
@@ -60,7 +63,10 @@ class TwoTurnProvider implements LlmProvider {
 describe('handleRelaySocket', () => {
   it('setupThenPromptStreamsTokensThenLast', async () => {
     const socket = new FakeSocket();
-    const relay = handleRelaySocket(socket, deps(new ReplayProvider([[{ type: 'text', delta: 'Hi, ' }, { type: 'text', delta: 'which dates?' }, done]])));
+    const relay = handleRelaySocket(
+      socket,
+      deps(new ReplayProvider([[{ type: 'text', delta: 'Hi, ' }, { type: 'text', delta: 'which dates?' }, done]])),
+    );
     socket.receive(setupMsg('renter'));
     socket.receive(prompt('I need a car'));
     await vi.waitFor(() => expect(socket.sent.at(-1)).toEqual({ type: 'text', token: '', last: true }));
@@ -154,7 +160,13 @@ describe('handleRelaySocket', () => {
 });
 
 describe('relay hooks for owner calls', () => {
-  const ownerSetup = { type: 'setup', callSid: 'CA-owner', from: '+15550000000', to: '+233244000001', customParameters: { role: 'owner', bookingId: 'b1' } };
+  const ownerSetup = {
+    type: 'setup',
+    callSid: 'CA-owner',
+    from: '+15550000000',
+    to: '+233244000001',
+    customParameters: { role: 'owner', bookingId: 'b1' },
+  };
 
   it('copiesBookingIdAndRunsOnSetup', () => {
     const socket = new FakeSocket();
@@ -168,7 +180,13 @@ describe('relay hooks for owner calls', () => {
   it('renterCallbackTakesCallerPhoneFromParameters', () => {
     const socket = new FakeSocket();
     const relay = handleRelaySocket(socket, deps(new ReplayProvider([])));
-    socket.receive({ type: 'setup', callSid: 'CA-cb', from: '+15550000000', to: '+233244123456', customParameters: { role: 'renter', callerPhone: '+233244123456' } });
+    socket.receive({
+      type: 'setup',
+      callSid: 'CA-cb',
+      from: '+15550000000',
+      to: '+233244123456',
+      customParameters: { role: 'renter', callerPhone: '+233244123456' },
+    });
     expect(relay.session()?.facts.callerPhone).toBe('+233244123456');
   });
 
@@ -247,7 +265,10 @@ describe('relay hooks for owner calls', () => {
   it('ownerSetupIgnoresOwnerTargetAndCallerName', () => {
     const socket = new FakeSocket();
     const relay = handleRelaySocket(socket, deps(new ReplayProvider([])));
-    socket.receive({ ...ownerSetup, customParameters: { role: 'owner', bookingId: 'b1', ownerTarget: 'client:owner-demo', callerName: 'Judge' } });
+    socket.receive({
+      ...ownerSetup,
+      customParameters: { role: 'owner', bookingId: 'b1', ownerTarget: 'client:owner-demo', callerName: 'Judge' },
+    });
     expect(relay.session()?.facts.ownerTarget).toBeUndefined();
     expect(relay.session()?.facts.callerName).toBeUndefined();
   });

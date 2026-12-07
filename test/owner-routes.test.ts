@@ -16,7 +16,10 @@ async function setup() {
     backend: {
       ownerAnswer: async (_id, body) => {
         answers.push(body);
-        return { ok: true, value: { holdStatus: body.outcome === 'yes' ? 'owner_confirmed' : body.outcome === 'no' ? 'released' : 'waiting' } };
+        return {
+          ok: true,
+          value: { holdStatus: body.outcome === 'yes' ? 'owner_confirmed' : body.outcome === 'no' ? 'released' : 'waiting' },
+        };
       },
       paymentLink: async (id) => {
         links.push(id);
@@ -27,7 +30,15 @@ async function setup() {
     log: () => undefined,
   });
   const renterAnswer = coordinator.requestOwnerAnswer(
-    { bookingId: 'b1', renterCallSid: 'CA-renter', ownerTarget: '+233244000001', car: 'Toyota Corolla 2019', start: '2026-12-11T10:00:00Z', end: '2026-12-13T18:00:00Z', area: 'East Legon' },
+    {
+      bookingId: 'b1',
+      renterCallSid: 'CA-renter',
+      ownerTarget: '+233244000001',
+      car: 'Toyota Corolla 2019',
+      start: '2026-12-11T10:00:00Z',
+      end: '2026-12-13T18:00:00Z',
+      area: 'East Legon',
+    },
     60000,
   );
   await new Promise((r) => setTimeout(r, 0));
@@ -58,7 +69,9 @@ describe('owner routes', () => {
     const res = await signedPost(app, '/voice/owner?bookingId=b1', { CallSid: 'CA-owner-1' });
     expect(res.statusCode).toBe(200);
     expect(res.headers['content-type']).toContain('text/xml');
-    expect(res.body).toContain('welcomeGreeting="Hi, this is the RentUrRide assistant, an AI. A customer wants your Toyota Corolla 2019 from Friday 11 December 10:00 to Sunday 13 December 18:00, pickup East Legon. Press 1 if it&apos;s free, 2 if not."');
+    expect(res.body).toContain(
+      'welcomeGreeting="Hi, this is the RentUrRide assistant, an AI. A customer wants your Toyota Corolla 2019 from Friday 11 December 10:00 to Sunday 13 December 18:00, pickup East Legon. Press 1 if it&apos;s free, 2 if not."',
+    );
     expect(res.body).toContain('<Parameter name="role" value="owner"/>');
     expect(res.body).toContain('<Parameter name="bookingId" value="b1"/>');
     expect(res.body).toContain('url="wss://voice.example.test/ws"');

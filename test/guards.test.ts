@@ -34,7 +34,8 @@ describe('/voice/incoming rate limit', () => {
       const body = { CallSid: 'CA1', From: from };
       const sig = twilio.getExpectedTwilioSignature(cfg.TWILIO_AUTH_TOKEN, 'https://voice.example.test/voice/incoming', body);
       return app.inject({
-        method: 'POST', url: '/voice/incoming',
+        method: 'POST',
+        url: '/voice/incoming',
         headers: { 'x-twilio-signature': sig, 'content-type': 'application/x-www-form-urlencoded' },
         payload: new URLSearchParams(body).toString(),
       });

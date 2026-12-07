@@ -88,4 +88,3 @@ describe('applyInterrupt', () => {
     ]);
   });
 });
-

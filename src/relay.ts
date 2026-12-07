@@ -7,7 +7,7 @@ import type { TurnLog } from './metrics.js';
 export interface RelaySocket {
   send(data: string): void;
   close(): void;
-  on(event: string, listener: (...args: any[]) => void): unknown;
+  on(event: string, listener: (...args: unknown[]) => void): unknown;
 }
 
 export interface RelayDeps {
@@ -38,7 +38,11 @@ const relayMessage = z.discriminatedUnion('type', [
     customParameters: z.record(z.string(), z.string()).optional(),
   }),
   z.object({ type: z.literal('prompt'), voicePrompt: z.string(), last: z.boolean().optional() }),
-  z.object({ type: z.literal('interrupt'), utteranceUntilInterrupt: z.string().default(''), durationUntilInterruptMs: z.number().optional() }),
+  z.object({
+    type: z.literal('interrupt'),
+    utteranceUntilInterrupt: z.string().default(''),
+    durationUntilInterruptMs: z.number().optional(),
+  }),
   z.object({ type: z.literal('dtmf'), digit: z.string().min(1) }),
   z.object({ type: z.literal('error'), description: z.string() }),
 ]);
@@ -69,14 +73,18 @@ export function handleRelaySocket(socket: RelaySocket, deps: RelayDeps): { sessi
     current.history.push({ role: 'user', content: userText });
     runTurn(current, deps.provider, deps.toolsFor(current.role), send, {
       system: deps.systemFor(current.role),
-      log: deps.logTurn,
+      log: (entry) => deps.logTurn(entry),
     })
       .then(() => {
         if (current.endRequested) scheduleEnd();
       })
       .catch((error: unknown) => {
-      deps.logEvent({ event: 'relay_turn_failed', callSid: current.callSid, message: error instanceof Error ? error.message : String(error) });
-    });
+        deps.logEvent({
+          event: 'relay_turn_failed',
+          callSid: current.callSid,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      });
   };
 
   socket.on('message', (raw: unknown) => {

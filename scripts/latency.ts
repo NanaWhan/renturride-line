@@ -21,7 +21,17 @@ const { values } = parseArgs({
   },
 });
 
-type Sample = { run: number; turn: number; kind: 'turn' | 'backend'; name: string; ms: number; firstTokenMs?: number | null; provider?: string; toolRounds?: number; error?: string };
+interface Sample {
+  run: number;
+  turn: number;
+  kind: 'turn' | 'backend';
+  name: string;
+  ms: number;
+  firstTokenMs?: number | null;
+  provider?: string;
+  toolRounds?: number;
+  error?: string;
+}
 
 const cfg = loadChatConfig(process.env);
 const samples: Sample[] = [];
@@ -43,8 +53,9 @@ const backend = {
   createHold: (r: Parameters<BackendClient['createHold']>[0]) => timed('createHold', () => real.createHold(r)),
   bookingsByPhone: (p: string) => timed('bookingsByPhone', () => real.bookingsByPhone(p)),
   ownerAnswer: (...a: Parameters<BackendClient['ownerAnswer']>) => timed('ownerAnswer', () => real.ownerAnswer(...a)),
-  paymentLink: async () => ({ ok: true, value: { paymentLink: 'https://example.test/pay/latency-run', expiresAt: inTenMinutes() } }),
-  ownerLink: async () => ({ ok: true, value: { linkExpiresAt: inTenMinutes() } }),
+  paymentLink: () =>
+    Promise.resolve({ ok: true, value: { paymentLink: 'https://example.test/pay/latency-run', expiresAt: inTenMinutes() } }),
+  ownerLink: () => Promise.resolve({ ok: true, value: { linkExpiresAt: inTenMinutes() } }),
 } as unknown as BackendClient;
 
 function day(offset: number): string {
@@ -63,10 +74,8 @@ const runs = Number(values.runs);
 for (let run = 1; run <= runs; run++) {
   const coordinator = new Coordinator({
     backend,
-    placeCall: async () => {
-      throw new Error('latency run only uses the simulated owner');
-    },
-    log: () => {},
+    placeCall: () => Promise.reject(new Error('latency run only uses the simulated owner')),
+    log: () => undefined,
   });
   const tools: ToolRegistry = renterTools(backend, { coordinator, targetFor: () => SIMULATED_OWNER_TARGET });
   const provider = new FallbackProvider(GroqProvider.fromConfig(cfg), GeminiProvider.fromConfig(cfg));
@@ -83,9 +92,21 @@ for (let run = 1; run <= runs; run++) {
     const started = performance.now();
     await runTurn(session, provider, tools, (msg) => (reply += msg.token), { system: systemPromptFor('renter'), log: (e) => (log = e) });
     const ms = Math.round(performance.now() - started);
-    samples.push({ run, turn: i + 1, kind: 'turn', name: 'turn', ms, firstTokenMs: log?.msToFirstToken ?? null, provider: log?.provider, toolRounds: log?.toolRounds, error: log?.error });
+    samples.push({
+      run,
+      turn: i + 1,
+      kind: 'turn',
+      name: 'turn',
+      ms,
+      firstTokenMs: log?.msToFirstToken ?? null,
+      provider: log?.provider,
+      toolRounds: log?.toolRounds,
+      error: log?.error,
+    });
     console.log(`Agent: ${reply.trim()}`);
-    console.log(`  [${log?.provider}] first token ${log?.msToFirstToken} ms, whole turn ${ms} ms, tool rounds ${log?.toolRounds}${log?.error ? `, error ${log.error}` : ''}`);
+    console.log(
+      `  [${log?.provider}] first token ${log?.msToFirstToken} ms, whole turn ${ms} ms, tool rounds ${log?.toolRounds}${log?.error ? `, error ${log.error}` : ''}`,
+    );
   }
 }
 
@@ -105,7 +126,9 @@ const summary = {
       stats(samples.filter((s) => s.kind === 'backend' && s.name === n).map((s) => s.ms)),
     ]),
   ),
-  providers: Object.fromEntries([...new Set(turns.map((t) => t.provider ?? 'unknown'))].map((p) => [p, turns.filter((t) => t.provider === p).length])),
+  providers: Object.fromEntries(
+    [...new Set(turns.map((t) => t.provider ?? 'unknown'))].map((p) => [p, turns.filter((t) => t.provider === p).length]),
+  ),
 };
 mkdirSync(values.out, { recursive: true });
 const file = `${values.out}/latency-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
