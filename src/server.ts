@@ -112,7 +112,7 @@ function defaultDeps(cfg: Config, coordinator: Coordinator, demoLinks: DemoLinkS
   });
   const owner = ownerTools(coordinator);
   return {
-    provider: new FallbackProvider(GroqProvider.fromConfig(cfg), GeminiProvider.fromConfig(cfg)),
+    provider: new FallbackProvider(GeminiProvider.fromConfig(cfg), GroqProvider.fromConfig(cfg)),
     toolsFor: (role) => (role === 'renter' ? renter : owner),
     systemFor: (role) => systemPromptFor(role),
     logTurn: (entry) => {

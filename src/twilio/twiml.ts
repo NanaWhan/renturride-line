@@ -30,8 +30,8 @@ function relayTwiml(cfg: Config, greeting: string, allParams: Record<string, str
     `<Connect action="https://${cfg.PUBLIC_HOST}/connect-action">` +
     `<ConversationRelay url="wss://${cfg.PUBLIC_HOST}/ws" welcomeGreeting="${escapeXml(greeting)}"` +
     ` ttsProvider="${escapeXml(cfg.TTS_PROVIDER)}" voice="${escapeXml(cfg.TTS_VOICE)}"${normalization}` +
-    ` dtmfDetection="true" interruptible="any" ignoreBackchannel="true"` +
-    ` turnDetection="true" turnMinSilence="1500" speechTimeout="3500" applicationReconnect="true">` +
+    ` dtmfDetection="true" interruptible="any" ignoreBackchannel="false"` +
+    ` turnDetection="true" turnMinSilence="900" speechTimeout="2500" applicationReconnect="true">` +
     parameterTags +
     '</ConversationRelay></Connect></Response>'
   );
