@@ -82,5 +82,9 @@ describe('server', async () => {
     expect(res.body).toContain('interrupt the assistant mid-sentence');
     expect(res.body).toContain('id="payment-panel"');
     expect(res.body).toContain('id="telemetry-panel"');
+    expect(res.body).toContain('id="scene-stage"');
+
+    const traversal = await app.inject({ method: 'GET', url: '/demo-3d/../demo.html' });
+    expect(traversal.statusCode).toBe(404);
   });
 });

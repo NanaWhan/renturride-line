@@ -33,6 +33,10 @@
     events.slice(-10).forEach(function (ev) {
       var li = document.createElement('li');
       li.className = 'event-item';
+      var tag = document.createElement('span');
+      tag.className = 'event-step';
+      tag.textContent = (ev.step || 'event').replace('_', ' ');
+      li.appendChild(tag);
       var text = document.createElement('span');
       text.textContent = ev.detail;
       li.appendChild(text);
@@ -86,7 +90,11 @@
             if (role === 'renter') pair = body.pair;
             return body.token;
           }
-          if (res.status === 503) throw new Error('The demo is not set up on this server yet.');
+          if (res.status === 503) {
+            var notConfigured = new Error('Live calling needs Twilio credentials on this server. Use the preview steps to explore.');
+            notConfigured.code = 'demo_not_configured';
+            throw notConfigured;
+          }
           if (res.status === 429) throw new Error('Too many demo sessions from your network. Please try again later.');
           throw new Error('Could not get a demo token (' + (body.error || res.status) + ').');
         });
@@ -297,6 +305,10 @@
         setStatus(owner.status, 'Waiting for calls', false);
       })
       .catch(function (error) {
+        if (error && error.code === 'demo_not_configured') {
+          ownerIdle('Waiting for calls (preview mode)', false);
+          return;
+        }
         ownerIdle(error.message || String(error), true);
       });
   }

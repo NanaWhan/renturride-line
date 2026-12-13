@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { extname, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import formbody from '@fastify/formbody';
 import websocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
@@ -147,6 +149,11 @@ function defaultDeps(cfg: Config, coordinator: Coordinator, demoLinks: DemoLinkS
 
 const TOKENS_PER_HOUR = 20;
 const PUBLIC_DIR = new URL('../public/', import.meta.url);
+const DEMO_3D_DIR = resolve(fileURLToPath(new URL('../public/demo-3d', import.meta.url)));
+const ASSET_TYPES: Record<string, string> = {
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+};
 
 export async function buildServer(
   cfg: Config,
@@ -189,6 +196,19 @@ export async function buildServer(
   });
 
   app.get('/demo.js', async (_req, reply) => reply.type('text/javascript; charset=utf-8').send(demoScript));
+
+  app.get('/demo-3d/*', async (req, reply) => {
+    const raw = (req.params as { '*': string | undefined })['*'] ?? '';
+    const filePath = resolve(DEMO_3D_DIR, raw);
+    if (!filePath.startsWith(DEMO_3D_DIR + sep) || !existsSync(filePath)) {
+      return reply.code(404).send({ error: 'not_found' });
+    }
+    const contentType = ASSET_TYPES[extname(filePath)];
+    if (!contentType) {
+      return reply.code(404).send({ error: 'not_found' });
+    }
+    return reply.header('cache-control', 'public, max-age=300').type(contentType).send(readFileSync(filePath));
+  });
 
   app.get('/demo/payment-link', async (req, reply) => {
     const pair = (req.query as Record<string, unknown>).pair;

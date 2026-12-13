@@ -4,7 +4,7 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-  { ignores: ['dist/', 'coverage/', 'node_modules/', 'logs/'] },
+  { ignores: ['dist/', 'coverage/', 'node_modules/', 'logs/', 'public/demo-3d/', 'web/', 'vite.config.ts'] },
   js.configs.recommended,
   tseslint.configs.strictTypeChecked,
   tseslint.configs.stylisticTypeChecked,

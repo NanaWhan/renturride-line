@@ -3,34 +3,33 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>RentUrRide Line — Live Voice Demo</title>
+    <title>RentUrRide Line: live voice demo</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap"
     />
+    <link rel="stylesheet" href="/demo-3d/demo-3d.css" />
     <style>
       :root {
-        --bg: #0b0e14;
-        --surface: #121721;
-        --bezel: #171e2b;
-        --code: #0d1118;
-        --border: #252f42;
-        --border-strong: #34415a;
-        --ink: #eef2f7;
-        --ink-2: #a5b1c5;
-        --ink-muted: #7c8aa1;
-        --emerald: #10b981;
-        --emerald-bright: #34d399;
-        --emerald-ink: #042118;
-        --amber: #f59e0b;
-        --amber-bright: #fbbf24;
-        --red: #ef4444;
-        --red-soft: rgba(239, 68, 68, 0.14);
-        --blue: #60a5fa;
-        --sans: 'DM Sans', system-ui, -apple-system, sans-serif;
-        --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+        --graphite-950: #0c0d0d;
+        --graphite-900: #131414;
+        --graphite-800: #1c1d1d;
+        --warm: #f2eee6;
+        --warm-2: #bdb8ae;
+        --warm-3: #8f8a80;
+        --line: rgba(242, 238, 230, 0.1);
+        --line-strong: rgba(242, 238, 230, 0.22);
+        --emerald: #34c38f;
+        --emerald-ink: #04150e;
+        --amber: #e8a54b;
+        --red: #e5484d;
+        --sans: 'Geist', system-ui, -apple-system, sans-serif;
+        --mono: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+        --hero-h: max(680px, 100svh);
+        --pxu: min(calc(var(--hero-h) / 4.3), calc(100vw / 7.3));
+        --phone-offset: calc(var(--pxu) * 2.5);
       }
 
       *,
@@ -42,369 +41,413 @@
       html,
       body {
         margin: 0;
-        padding: 0;
-        background: var(--bg);
-        color: var(--ink);
+        background: var(--graphite-950);
+        color: var(--warm);
         font-family: var(--sans);
-        font-size: 14px;
+        font-size: 16px;
         line-height: 1.5;
         -webkit-font-smoothing: antialiased;
       }
 
-      .shell {
-        max-width: 1120px;
-        margin: 0 auto;
-        padding: 20px 20px 40px;
-        display: grid;
-        gap: 18px;
+      body {
+        overflow-x: hidden;
+      }
+
+      button {
+        font-family: inherit;
+      }
+
+      [hidden] {
+        display: none !important;
+      }
+
+      .hero {
+        position: relative;
+        height: var(--hero-h);
+        overflow: hidden;
+        background: var(--graphite-950);
+      }
+
+      #scene-stage {
+        position: absolute;
+        inset: 0;
       }
 
       .topbar {
+        position: absolute;
+        top: 0;
+        left: 0;
+        right: 0;
+        z-index: 4;
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 14px;
-        flex-wrap: wrap;
-        padding-bottom: 14px;
-        border-bottom: 1px solid var(--border);
+        gap: 24px;
+        padding: 26px 40px;
+        pointer-events: none;
       }
 
       .brand {
         display: flex;
         align-items: center;
-        gap: 10px;
+        gap: 12px;
+        font-size: 18px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
       }
 
       .brand-mark {
         width: 30px;
         height: 30px;
-        border-radius: 8px;
-        background: rgba(16, 185, 129, 0.14);
-        border: 1px solid rgba(16, 185, 129, 0.4);
+        border-radius: 9px;
+        background: var(--warm);
+        color: var(--graphite-950);
         display: grid;
         place-items: center;
-        color: var(--emerald-bright);
-        flex: 0 0 auto;
       }
 
-      .brand-title {
-        font-size: 16px;
-        font-weight: 700;
-        letter-spacing: -0.02em;
+      .topbar-note {
         margin: 0;
+        font-size: 15px;
+        color: var(--warm-3);
       }
 
-      .pills {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        flex-wrap: wrap;
+      .hero-copy {
+        position: absolute;
+        top: calc(var(--hero-h) * 0.1);
+        left: 50%;
+        transform: translateX(-50%);
+        width: min(600px, calc(var(--phone-offset) * 2 - 380px));
+        z-index: 3;
+        text-align: center;
+        pointer-events: none;
       }
 
-      .pill {
-        font-family: var(--mono);
-        font-size: 11px;
-        font-weight: 500;
-        padding: 4px 9px;
-        border-radius: 999px;
-        border: 1px solid var(--border);
-        background: var(--surface);
-        color: var(--ink-2);
-      }
-
-      .pill.is-live {
-        border-color: rgba(16, 185, 129, 0.4);
-        background: rgba(16, 185, 129, 0.12);
-        color: var(--emerald-bright);
-      }
-
-      .brief-bar {
-        background: var(--surface);
-        border: 1px solid var(--border);
-        border-radius: 12px;
-        padding: 14px 16px;
-        display: grid;
-        gap: 6px;
+      .hero-copy h1 {
+        margin: 0;
+        font-size: clamp(38px, 3.9vw, 60px);
+        line-height: 1.02;
+        font-weight: 600;
+        letter-spacing: -0.035em;
+        text-wrap: balance;
       }
 
       #banner {
-        margin: 0;
-        font-size: 14px;
-        font-weight: 600;
-        color: var(--ink);
+        margin: 18px auto 0;
+        max-width: 46ch;
+        font-size: 17px;
         line-height: 1.45;
+        color: var(--warm-2);
+        font-weight: 400;
       }
 
-      .sub-banner {
-        margin: 0;
-        font-size: 13px;
-        color: var(--ink-2);
-        line-height: 1.5;
-      }
-
-      .phones {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 18px;
-      }
-
-      .phone {
-        background: var(--surface);
-        border: 1px solid var(--border);
-        border-radius: 16px;
-        padding: 18px;
+      .handset {
+        position: absolute;
+        bottom: 34px;
+        width: clamp(230px, 22vw, 310px);
+        z-index: 3;
         display: flex;
         flex-direction: column;
-        gap: 14px;
-        min-width: 0;
-        transition: border-color 0.18s ease;
+        gap: 12px;
       }
 
-      .phone[data-state='connected'],
-      .phone[data-state='calling'] {
-        border-color: rgba(16, 185, 129, 0.55);
+      #renter-panel {
+        left: max(24px, calc(50% - var(--phone-offset) - 155px));
       }
 
-      .phone[data-state='ringing'] {
-        border-color: rgba(245, 158, 11, 0.65);
+      #owner-panel {
+        right: max(24px, calc(50% - var(--phone-offset) - 155px));
       }
 
-      .phone-head {
+      .handset-head {
         display: flex;
-        align-items: center;
+        align-items: baseline;
         justify-content: space-between;
-        gap: 10px;
+        gap: 12px;
       }
 
-      .phone-role {
+      .handset-name {
+        margin: 0;
         display: flex;
         align-items: center;
-        gap: 9px;
+        gap: 10px;
+        font-size: 15px;
+        font-weight: 500;
+        color: var(--warm-2);
       }
 
-      .role-dot {
-        width: 9px;
-        height: 9px;
+      .handset-name::before {
+        content: '';
+        width: 8px;
+        height: 8px;
         border-radius: 50%;
-        background: #475569;
-        flex: 0 0 auto;
+        background: var(--warm-3);
+        transition: background 0.2s ease;
       }
 
-      .phone[data-state='connected'] .role-dot {
+      .handset[data-state='calling'] .handset-name::before,
+      .handset[data-state='connected'] .handset-name::before {
         background: var(--emerald);
       }
 
-      .phone[data-state='calling'] .role-dot,
-      .phone[data-state='ringing'] .role-dot,
-      .phone[data-state='held'] .role-dot {
+      .handset[data-state='ringing'] .handset-name::before,
+      .handset[data-state='held'] .handset-name::before {
         background: var(--amber);
       }
 
-      .phone h2 {
-        margin: 0;
-        font-size: 15px;
-        font-weight: 600;
-      }
-
-      .phone-tag {
-        font-family: var(--mono);
-        font-size: 11px;
-        color: var(--ink-muted);
-      }
-
-      .handset-screen {
-        background: var(--code);
-        border: 1px solid var(--border);
-        border-radius: 12px;
-        padding: 16px;
-        min-height: 112px;
-        display: flex;
-        flex-direction: column;
-        justify-content: space-between;
-        gap: 12px;
-      }
-
-      .screen-top {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
+      .handset-role {
+        font-size: 14px;
+        color: var(--warm-3);
       }
 
       .status {
         margin: 0;
-        font-size: 15px;
-        font-weight: 600;
-        color: var(--ink);
+        font-size: 19px;
+        line-height: 1.3;
+        font-weight: 500;
+        letter-spacing: -0.01em;
+        color: var(--warm);
+        min-height: 25px;
       }
 
       .status.error {
-        color: #fca5a5;
-      }
-
-      .wave {
-        display: inline-flex;
-        align-items: center;
-        gap: 3px;
-        height: 20px;
-        opacity: 0.22;
-        transition: opacity 0.2s ease;
-      }
-
-      .phone[data-state='connected'] .wave,
-      .phone[data-state='ringing'] .wave {
-        opacity: 1;
-      }
-
-      .wave span {
-        display: block;
-        width: 3px;
-        height: 6px;
-        border-radius: 2px;
-        background: var(--emerald-bright);
-      }
-
-      .phone[data-state='ringing'] .wave span {
-        background: var(--amber-bright);
-      }
-
-      .phone[data-state='connected'] .wave span,
-      .phone[data-state='ringing'] .wave span {
-        animation: pulsebar 0.9s ease-in-out infinite;
-      }
-
-      .wave span:nth-child(2) {
-        animation-delay: 0.15s;
-      }
-      .wave span:nth-child(3) {
-        animation-delay: 0.3s;
-      }
-      .wave span:nth-child(4) {
-        animation-delay: 0.45s;
-      }
-
-      @keyframes pulsebar {
-        0%,
-        100% {
-          height: 6px;
-        }
-        50% {
-          height: 19px;
-        }
+        color: #ff8a8d;
       }
 
       .controls {
         display: flex;
         flex-wrap: wrap;
         gap: 10px;
-        align-items: center;
       }
 
-      button {
-        font-family: inherit;
-        font-size: 13.5px;
-        font-weight: 600;
-        padding: 10px 16px;
-        border-radius: 10px;
+      .controls > div:not([hidden]) {
+        display: contents;
+      }
+
+      .btn {
+        height: 48px;
+        padding: 0 22px;
+        border-radius: 24px;
         border: 1px solid transparent;
+        font-size: 16px;
+        font-weight: 600;
+        letter-spacing: -0.005em;
         cursor: pointer;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 7px;
         transition:
-          background 0.14s ease,
-          border-color 0.14s ease,
-          opacity 0.14s ease;
+          background 0.18s ease,
+          color 0.18s ease,
+          border-color 0.18s ease,
+          transform 0.12s ease;
       }
 
-      button:disabled {
-        opacity: 0.38;
+      .btn:active:not(:disabled) {
+        transform: scale(0.98);
+      }
+
+      .btn:focus-visible {
+        outline: 2px solid var(--warm);
+        outline-offset: 3px;
+      }
+
+      .btn:disabled {
         cursor: not-allowed;
+        opacity: 0.54;
       }
 
-      .btn-call {
+      .btn-primary {
+        background: var(--warm);
+        color: var(--graphite-950);
+      }
+
+      .btn-primary:hover:not(:disabled) {
+        background: #ffffff;
+      }
+
+      .btn-answer {
         background: var(--emerald);
         color: var(--emerald-ink);
-        border-color: var(--emerald);
       }
 
-      .btn-call:hover:not(:disabled) {
-        background: var(--emerald-bright);
-        border-color: var(--emerald-bright);
+      .btn-answer:hover:not(:disabled) {
+        background: #45d29f;
       }
 
-      .btn-hangup {
-        background: var(--red-soft);
-        color: #fca5a5;
-        border-color: rgba(239, 68, 68, 0.42);
+      .btn-end {
+        background: transparent;
+        color: #ff8a8d;
+        border-color: rgba(229, 72, 77, 0.5);
       }
 
-      .btn-hangup:hover:not(:disabled) {
-        background: rgba(239, 68, 68, 0.24);
-        border-color: var(--red);
+      .btn-end:hover:not(:disabled) {
+        background: rgba(229, 72, 77, 0.14);
       }
 
-      .btn-dtmf-yes {
-        background: rgba(16, 185, 129, 0.16);
-        color: var(--emerald-bright);
-        border-color: rgba(16, 185, 129, 0.45);
+      .btn-no {
+        background: transparent;
+        color: var(--amber);
+        border-color: rgba(232, 165, 75, 0.55);
       }
 
-      .btn-dtmf-yes:hover:not(:disabled) {
-        background: rgba(16, 185, 129, 0.28);
+      .btn-no:hover:not(:disabled) {
+        background: rgba(232, 165, 75, 0.12);
       }
 
-      .btn-dtmf-no {
-        background: rgba(245, 158, 11, 0.15);
-        color: var(--amber-bright);
-        border-color: rgba(245, 158, 11, 0.45);
-      }
-
-      .btn-dtmf-no:hover:not(:disabled) {
-        background: rgba(245, 158, 11, 0.26);
-      }
-
-      .note {
-        margin: 0;
-        font-size: 12.5px;
-        color: var(--ink-muted);
-        line-height: 1.45;
-      }
-
-      .bottom-grid {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 18px;
-      }
-
-      .payment-panel,
-      .telemetry-panel {
-        background: var(--surface);
-        border: 1px solid var(--border);
-        border-radius: 16px;
-        padding: 18px;
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-        min-width: 0;
-      }
-
-      .payment-panel h2,
-      .telemetry-panel h2 {
-        margin: 0;
-        font-size: 14.5px;
+      .btn-key {
+        font-family: var(--mono);
         font-weight: 600;
+        margin-right: 6px;
       }
 
-      .sms-bubble {
-        background: var(--code);
-        border: 1px solid var(--border);
-        border-radius: 12px;
-        padding: 14px;
+      .deck {
+        position: relative;
+        max-width: 1380px;
+        margin: 0 auto;
+        padding: 88px 40px 80px;
+        border-top: 1px solid var(--line);
+        background: radial-gradient(70% 240px at 50% 0%, rgba(52, 195, 143, 0.07), transparent 72%);
+      }
+
+      .deck-intro {
+        display: grid;
+        grid-template-columns: 5fr 7fr;
+        gap: 56px;
+        align-items: start;
+        padding-bottom: 48px;
+      }
+
+      .deck-intro h2,
+      .deck-col h2 {
+        margin: 0;
+        font-size: 28px;
+        line-height: 1.12;
+        font-weight: 600;
+        letter-spacing: -0.03em;
+      }
+
+      #area-hint {
+        margin: 0;
+        font-size: 18px;
+        line-height: 1.55;
+        color: var(--warm-2);
+        max-width: 62ch;
+      }
+
+      .deck-grid {
+        display: grid;
+        grid-template-columns: 5fr 7fr;
+        gap: 28px;
+      }
+
+      .deck-col {
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        padding: 32px;
+        border-radius: 26px;
+        background: linear-gradient(180deg, rgba(22, 24, 24, 0.92), rgba(14, 15, 15, 0.96));
+        border: 1px solid var(--line);
+        box-shadow: inset 0 1px 0 rgba(242, 238, 230, 0.08);
+        transition: border-color 0.25s ease;
+      }
+
+      body[data-scene-state='payment_ready'] #payment-panel,
+      body[data-scene-state='payment_ready'] #telemetry-panel {
+        border-color: rgba(52, 195, 143, 0.32);
+      }
+
+      body[data-scene-state='owner_ringing'] #telemetry-panel {
+        border-color: rgba(232, 165, 75, 0.3);
+      }
+
+      .deck-col-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+
+      .deck-indicator {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-family: var(--mono);
+        font-size: 12px;
+        color: var(--warm-3);
+      }
+
+      .deck-indicator::before {
+        content: '';
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--warm-3);
+      }
+
+      body[data-scene-state='renter_connected'] #telemetry-panel .deck-indicator::before,
+      body[data-scene-state='payment_ready'] .deck-indicator::before {
+        background: var(--emerald);
+      }
+
+      body[data-scene-state='owner_ringing'] .deck-indicator::before {
+        background: var(--amber);
+      }
+
+      .deck-lede {
+        margin: 0;
+        font-size: 15px;
+        color: var(--warm-3);
+        max-width: 48ch;
+      }
+
+      .thread {
+        margin-top: 10px;
         display: flex;
         flex-direction: column;
         gap: 10px;
+      }
+
+      .thread-from {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        font-size: 14px;
+        font-weight: 500;
+        color: var(--warm-2);
+      }
+
+      .thread-avatar {
+        width: 24px;
+        height: 24px;
+        border-radius: 7px;
+        background: linear-gradient(180deg, #3fd19c, #1f8f66);
+        color: var(--emerald-ink);
+        font-size: 13px;
+        font-weight: 700;
+        display: grid;
+        place-items: center;
+      }
+
+      .bubble {
+        background: rgba(12, 13, 13, 0.78);
+        border: 1px solid var(--line);
+        border-radius: 20px 20px 20px 6px;
+        padding: 20px 22px;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        transition:
+          background 0.3s ease,
+          border-color 0.3s ease;
+      }
+
+      body[data-scene-state='payment_ready'] .bubble {
+        background: rgba(20, 32, 27, 0.88);
+        border-color: rgba(52, 195, 143, 0.36);
+      }
+
+      .bubble .status {
+        font-size: 17px;
       }
 
       .pay-link {
@@ -412,72 +455,265 @@
         align-items: center;
         justify-content: center;
         align-self: flex-start;
-        padding: 9px 15px;
-        border-radius: 9px;
+        height: 44px;
+        padding: 0 22px;
+        border-radius: 22px;
         background: var(--emerald);
         color: var(--emerald-ink);
         text-decoration: none;
-        font-weight: 700;
-        font-size: 13px;
+        font-weight: 600;
+        font-size: 15px;
       }
 
       .pay-link:hover {
-        background: var(--emerald-bright);
+        background: #45d29f;
       }
 
-      .event-list {
-        list-style: none;
-        padding: 0;
+      .pay-link:focus-visible {
+        outline: 2px solid var(--warm);
+        outline-offset: 3px;
+      }
+
+      .preview-hint {
+        display: none;
         margin: 0;
-        display: grid;
-        gap: 7px;
-        font-size: 12.5px;
+        font-size: 14px;
+        line-height: 1.45;
+        color: var(--warm-2);
+        padding-top: 12px;
+        border-top: 1px solid var(--line);
+      }
+
+      body[data-preview-mode='preview'][data-scene-state='owner_ringing'] .preview-hint.for-ringing,
+      body[data-preview-mode='preview'][data-scene-state='payment_ready'] .preview-hint.for-payment {
+        display: block;
+      }
+
+      .thread-meta {
+        font-family: var(--mono);
+        font-size: 12px;
+        color: var(--warm-3);
+      }
+
+      .trace {
+        margin-top: 10px;
+        display: flex;
+        flex-direction: column;
+      }
+
+      #telemetry-empty {
+        margin: 0;
+        font-size: 16px;
+        color: var(--warm-2);
+        padding: 18px 20px;
+        border-radius: 16px;
+        background: rgba(12, 13, 13, 0.6);
+        border: 1px solid var(--line);
+      }
+
+      .event-list,
+      .telemetry-preview {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
       }
 
       .event-item {
-        display: flex;
-        justify-content: space-between;
-        align-items: baseline;
-        gap: 10px;
-        padding: 8px 11px;
-        border-radius: 8px;
-        background: var(--code);
-        border: 1px solid var(--border);
-        color: var(--ink-2);
+        display: grid;
+        grid-template-columns: 12px 116px minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 14px;
+        padding: 13px 16px;
+        border-radius: 14px;
+        background: rgba(12, 13, 13, 0.72);
+        border: 1px solid var(--line);
+        font-size: 15px;
+        color: var(--warm);
+      }
+
+      .event-item::before {
+        content: '';
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--emerald);
+      }
+
+      .event-item.stage-owner::before {
+        background: var(--amber);
+      }
+
+      .event-step {
+        font-family: var(--mono);
+        font-size: 12.5px;
+        font-weight: 500;
+        color: var(--emerald);
+      }
+
+      .event-item.stage-owner .event-step {
+        color: var(--amber);
+      }
+
+      .event-step::first-letter {
+        text-transform: uppercase;
       }
 
       .event-ms {
         font-family: var(--mono);
-        font-size: 11.5px;
-        font-weight: 600;
-        color: var(--emerald-bright);
+        font-size: 13px;
+        color: var(--warm-2);
         white-space: nowrap;
       }
 
-      [hidden] {
+      .telemetry-preview {
+        display: none;
+      }
+
+      body[data-preview-mode='preview']:not([data-scene-state='idle']) .telemetry-preview {
+        display: flex;
+      }
+
+      body[data-preview-mode='preview']:not([data-scene-state='idle']) #telemetry-empty {
+        display: none;
+      }
+
+      #telemetry-list:not([hidden]) ~ .telemetry-preview {
         display: none !important;
       }
 
-      @media (max-width: 820px) {
-        .phones,
-        .bottom-grid {
+      .telemetry-preview .preview-row {
+        display: none;
+      }
+
+      body[data-scene-state='renter_connected'] .telemetry-preview .stage-renter,
+      body[data-scene-state='owner_ringing'] .telemetry-preview .stage-renter,
+      body[data-scene-state='owner_ringing'] .telemetry-preview .stage-owner,
+      body[data-scene-state='payment_ready'] .telemetry-preview .stage-renter,
+      body[data-scene-state='payment_ready'] .telemetry-preview .stage-owner,
+      body[data-scene-state='payment_ready'] .telemetry-preview .stage-pay {
+        display: grid;
+      }
+
+      .preview-note {
+        margin: 6px 0 0;
+        font-family: var(--mono);
+        font-size: 12px;
+        color: var(--warm-3);
+      }
+
+      .footer {
+        max-width: 1360px;
+        margin: 0 auto;
+        padding: 32px 40px 48px;
+        border-top: 1px solid var(--line);
+        font-size: 14px;
+        color: var(--warm-3);
+      }
+
+      @media (max-width: 1180px) {
+        .topbar-note {
+          display: none;
+        }
+      }
+
+      @media (max-width: 960px) {
+        .hero {
+          height: auto;
+          overflow: visible;
+          display: flex;
+          flex-direction: column;
+          padding-bottom: 32px;
+        }
+
+        .topbar {
+          position: static;
+          padding: 20px;
+        }
+
+        .hero-copy {
+          position: static;
+          transform: none;
+          width: auto;
+          padding: 8px 20px 0;
+        }
+
+        .hero-copy h1 {
+          font-size: 36px;
+        }
+
+        #banner {
+          font-size: 16px;
+        }
+
+        #scene-stage {
+          position: relative;
+          inset: auto;
+        }
+
+        .handset {
+          position: static;
+          width: auto;
+          margin: 28px 20px 0;
+          padding-top: 24px;
+          border-top: 1px solid var(--line);
+        }
+
+        .deck {
+          padding: 56px 20px 48px;
+        }
+
+        .deck-intro,
+        .deck-grid {
           grid-template-columns: minmax(0, 1fr);
+          gap: 32px;
+        }
+
+        .deck-grid {
+          gap: 56px;
+        }
+
+        .deck-col {
+          padding: 22px;
+        }
+
+        .event-item {
+          grid-template-columns: 10px minmax(0, 1fr) auto;
+          gap: 6px 12px;
+        }
+
+        .event-step {
+          grid-column: 2 / -1;
+        }
+
+        .footer {
+          padding: 28px 20px 40px;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .btn,
+        .bubble,
+        .handset-name::before {
+          transition: none;
         }
       }
     </style>
   </head>
   <body>
-    <div class="shell">
+    <section class="hero">
       <header class="topbar">
         <div class="brand">
-          <div class="brand-mark" aria-hidden="true">
+          <span class="brand-mark" aria-hidden="true">
             <svg
               viewBox="0 0 24 24"
               width="16"
               height="16"
               fill="none"
               stroke="currentColor"
-              stroke-width="2"
+              stroke-width="2.2"
               stroke-linecap="round"
               stroke-linejoin="round"
             >
@@ -485,108 +721,127 @@
                 d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"
               />
             </svg>
-          </div>
-          <span class="brand-title">RentUrRide Line</span>
+          </span>
+          RentUrRide Line
         </div>
-        <div class="pills">
-          <span class="pill is-live">Twilio ConversationRelay</span>
-          <span class="pill">Two-Sided Voice AI</span>
-          <span class="pill">Paystack Test Mode</span>
-        </div>
+        <p class="topbar-note">Live calls on Twilio. Payments in Paystack test mode.</p>
       </header>
 
-      <section class="brief-bar" aria-label="Demo instructions">
-        <h1 id="banner">
+      <div class="hero-copy">
+        <h1>Two phones. One AI in the middle.</h1>
+        <p id="banner">
           RentUrRide Line demo. You are talking to an AI assistant. The cars are demo cars and payments use Paystack test mode.
-        </h1>
-        <p class="sub-banner" id="area-hint">
+        </p>
+      </div>
+
+      <div id="scene-stage"></div>
+
+      <section class="handset" id="renter-panel" data-state="idle" aria-label="Renter phone">
+        <div class="handset-head">
+          <h2 class="handset-name">Renter phone</h2>
+          <span class="handset-role">You</span>
+        </div>
+        <p class="status" id="renter-status">Ready</p>
+        <div class="controls">
+          <button id="renter-call" class="btn btn-primary" type="button">Call the assistant</button>
+          <button id="renter-hangup" class="btn btn-end" type="button" disabled>Hang up</button>
+          <div id="renter-incoming" hidden>
+            <button id="renter-answer" class="btn btn-answer" type="button">Answer call back</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="handset" id="owner-panel" data-state="idle" aria-label="Owner phone">
+        <div class="handset-head">
+          <h2 class="handset-name">Owner phone</h2>
+          <span class="handset-role">Car owner</span>
+        </div>
+        <p class="status" id="owner-status">Connecting</p>
+        <div class="controls">
+          <div id="owner-incoming" hidden>
+            <button id="owner-answer" class="btn btn-answer" type="button">Answer owner call</button>
+          </div>
+          <div id="owner-keypad" class="controls" hidden>
+            <button id="owner-key-1" class="btn btn-answer" type="button"><span class="btn-key">1</span>Car is free</button>
+            <button id="owner-key-2" class="btn btn-no" type="button"><span class="btn-key">2</span>Not free</button>
+            <button id="owner-hangup" class="btn btn-end" type="button">Hang up</button>
+          </div>
+        </div>
+      </section>
+    </section>
+
+    <main class="deck">
+      <div class="deck-intro">
+        <h2>Try it yourself</h2>
+        <p id="area-hint">
           Demo fleet areas in Accra: East Legon, Airport Residential, Osu, and Tema. Prices are in Ghana cedis (rough USD ballpark available
           on request). Try saying: "What do you recommend for a weekend trip from the airport?" You can interrupt the assistant mid-sentence
           to change dates, gearbox, or budget.
         </p>
-      </section>
-
-      <div class="phones">
-        <section class="phone" id="renter-panel" data-state="idle">
-          <div class="phone-head">
-            <div class="phone-role">
-              <span class="role-dot" aria-hidden="true"></span>
-              <h2>Renter phone</h2>
-            </div>
-            <span class="phone-tag">Inbound caller</span>
-          </div>
-          <div class="handset-screen">
-            <div class="screen-top">
-              <p class="status" id="renter-status">Ready</p>
-              <div class="wave" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
-            </div>
-            <div class="controls">
-              <button id="renter-call" class="btn-call" type="button">Call assistant</button>
-              <button id="renter-hangup" class="btn-hangup" type="button" disabled>Hang up</button>
-              <div id="renter-incoming" hidden>
-                <button id="renter-answer" class="btn-call" type="button">Answer call back</button>
-              </div>
-            </div>
-          </div>
-          <p class="note">
-            Your browser will ask for the microphone when you press Call. If the assistant books a call back, this phone rings after you
-            hang up.
-          </p>
-        </section>
-
-        <section class="phone" id="owner-panel" data-state="idle">
-          <div class="phone-head">
-            <div class="phone-role">
-              <span class="role-dot" aria-hidden="true"></span>
-              <h2>Owner phone</h2>
-            </div>
-            <span class="phone-tag">Outbound confirmation</span>
-          </div>
-          <div class="handset-screen">
-            <div class="screen-top">
-              <p class="status" id="owner-status">Connecting</p>
-              <div class="wave" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
-            </div>
-            <div class="controls">
-              <div id="owner-incoming" hidden>
-                <button id="owner-answer" class="btn-call" type="button">Answer owner call</button>
-              </div>
-              <div id="owner-keypad" class="controls" hidden>
-                <button id="owner-key-1" class="btn-dtmf-yes" type="button">1 · Confirm free</button>
-                <button id="owner-key-2" class="btn-dtmf-no" type="button">2 · Not free</button>
-                <button id="owner-hangup" class="btn-hangup" type="button">Hang up</button>
-              </div>
-            </div>
-          </div>
-          <p class="note">
-            When the assistant calls the car owner, this phone rings. Press 1 to approve, or press 2 to hear the assistant recover live and
-            offer another car.
-          </p>
-        </section>
       </div>
 
-      <div class="bottom-grid">
-        <section class="payment-panel" id="payment-panel">
-          <h2>Demo SMS / Payment link</h2>
-          <div class="sms-bubble">
-            <p class="status" id="payment-status">Waiting for owner confirmation.</p>
-            <a class="pay-link" id="payment-link" href="#" target="_blank" rel="noopener noreferrer" hidden>Open Paystack test checkout</a>
+      <div class="deck-grid">
+        <section class="deck-col" id="payment-panel">
+          <div class="deck-col-head">
+            <h2>Payment link</h2>
+            <span class="deck-indicator">Paystack test</span>
           </div>
-          <p class="note">
-            SMS links deliver to Ghana (+233) numbers only. When the owner presses 1, the Paystack test checkout link also appears here so
-            international judges can test checkout directly.
-          </p>
+          <p class="deck-lede">The renter gets this by SMS on a Ghana number. If you are calling from abroad, open it here.</p>
+          <div class="thread">
+            <span class="thread-from"><span class="thread-avatar" aria-hidden="true">R</span>RentUrRide SMS</span>
+            <div class="bubble">
+              <p class="status" id="payment-status">Waiting for owner confirmation.</p>
+              <a class="pay-link" id="payment-link" href="#" target="_blank" rel="noopener noreferrer" hidden
+                >Open Paystack test checkout</a
+              >
+              <p class="preview-hint for-ringing">Preview: the link is only sent after the owner presses 1.</p>
+              <p class="preview-hint for-payment">Preview: on a real call, the Paystack test checkout button appears here.</p>
+            </div>
+            <span class="thread-meta">+233 SMS · Mirrored on this page</span>
+          </div>
         </section>
 
-        <section class="telemetry-panel" id="telemetry-panel">
-          <h2>Live orchestration &amp; latency</h2>
-          <p class="note" id="telemetry-empty">Call events and first-token LLM latency appear here live as you talk.</p>
-          <ul class="event-list" id="telemetry-list" hidden></ul>
+        <section class="deck-col" id="telemetry-panel">
+          <div class="deck-col-head">
+            <h2>What the assistant is doing</h2>
+            <span class="deck-indicator">Live trace</span>
+          </div>
+          <p class="deck-lede">Each step of the call, with how long it took.</p>
+          <div class="trace">
+            <p id="telemetry-empty">Start a call. Searches, holds, owner calls and model response times appear here as they happen.</p>
+            <ul class="event-list" id="telemetry-list" hidden></ul>
+            <ul class="telemetry-preview" aria-label="Sample call steps">
+              <li class="event-item preview-row stage-renter">
+                <span class="event-step">Model reply</span>
+                <span>First words streamed back to the renter</span>
+                <span class="event-ms">sample</span>
+              </li>
+              <li class="event-item preview-row stage-renter">
+                <span class="event-step">Search</span>
+                <span>Looked for free cars in the Accra demo fleet</span>
+                <span class="event-ms">sample</span>
+              </li>
+              <li class="event-item preview-row stage-owner">
+                <span class="event-step">Hold</span>
+                <span>Held the car and called the owner</span>
+                <span class="event-ms">sample</span>
+              </li>
+              <li class="event-item preview-row stage-pay">
+                <span class="event-step">Payment link</span>
+                <span>Owner pressed 1 and the Paystack test link was sent</span>
+                <span class="event-ms">sample</span>
+              </li>
+              <li class="preview-note">Preview rows. Real timings replace these during a call.</li>
+            </ul>
+          </div>
         </section>
       </div>
-    </div>
+    </main>
+
+    <footer class="footer">RentUrRide Line. Twilio ConversationRelay, Groq with Gemini fallback, Paystack test mode.</footer>
 
     <script src="https://cdn.jsdelivr.net/npm/@twilio/voice-sdk@2.19.1/dist/twilio.min.js"></script>
     <script src="/demo.js"></script>
+    <script type="module" src="/demo-3d/demo-3d.js"></script>
   </body>
 </html>

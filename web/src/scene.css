@@ -1,0 +1,226 @@
+.stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.stage-canvas {
+  position: absolute;
+  inset: 0;
+}
+
+.stepper {
+  position: absolute;
+  left: 50%;
+  bottom: 30px;
+  transform: translateX(-50%);
+  width: min(620px, calc(var(--phone-offset) * 2 - 420px));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  z-index: 3;
+  text-align: center;
+}
+
+.stepper-track {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  position: relative;
+}
+
+.step button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px 7px 7px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--warm-3);
+  font: 500 14px/1 var(--sans);
+  cursor: pointer;
+  transition:
+    background 0.2s ease,
+    color 0.2s ease;
+}
+
+.step button:hover {
+  color: var(--warm);
+}
+
+.step button:focus-visible {
+  outline: 2px solid var(--warm);
+  outline-offset: 2px;
+}
+
+.step-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
+  font: 600 12px/1 var(--mono);
+  border: 1px solid var(--line-strong);
+  color: var(--warm-2);
+}
+
+.step.is-passed .step-num {
+  border-color: transparent;
+  background: rgba(242, 238, 230, 0.14);
+  color: var(--warm);
+}
+
+.step.is-current button {
+  background: rgba(242, 238, 230, 0.08);
+  color: var(--warm);
+}
+
+.step.is-current .step-num {
+  border-color: transparent;
+  background: var(--warm);
+  color: var(--graphite-950);
+}
+
+.step.is-current.tone-emerald .step-num {
+  background: var(--emerald);
+}
+
+.step.is-current.tone-amber .step-num {
+  background: var(--amber);
+}
+
+.stepper-caption {
+  margin: 0;
+  font: 500 18px/1.35 var(--sans);
+  color: var(--warm);
+  letter-spacing: -0.01em;
+}
+
+.stepper-mode {
+  margin: 0;
+  font: 400 14px/1.4 var(--sans);
+  color: var(--warm-3);
+}
+
+.stepper-reset {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--warm);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.fallback-stage {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 28px;
+  padding: 24px;
+}
+
+.fb-phone {
+  width: 150px;
+  height: 310px;
+  border-radius: 34px;
+  border: 6px solid #5e6062;
+  background: #050606;
+  display: grid;
+  place-items: center;
+  font: 500 15px/1 var(--sans);
+  color: var(--warm-2);
+}
+
+.fb-phone.is-active {
+  box-shadow: 0 0 0 1px var(--emerald);
+  color: var(--warm);
+}
+
+.fb-phone.is-ringing {
+  box-shadow: 0 0 0 1px var(--amber);
+  color: var(--amber);
+}
+
+.fb-arc {
+  width: 90px;
+  height: 2px;
+  background: var(--line-strong);
+}
+
+.fb-arc.is-emerald {
+  background: var(--emerald);
+}
+
+.fb-arc.is-amber {
+  background: var(--amber);
+}
+
+.fb-core {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  display: grid;
+  place-items: center;
+  font: 600 15px/1 var(--sans);
+  color: var(--warm-2);
+}
+
+.fb-core.is-emerald,
+.fb-core.is-confirmed {
+  border-color: var(--emerald);
+  color: var(--warm);
+}
+
+.fb-core.is-amber {
+  border-color: var(--amber);
+  color: var(--amber);
+}
+
+@media (max-width: 1240px) {
+  .step-label {
+    display: none;
+  }
+
+  .step.is-current .step-label {
+    display: inline;
+  }
+}
+
+@media (max-width: 960px) {
+  .stage {
+    height: auto;
+  }
+
+  .stage-canvas {
+    position: relative;
+    height: clamp(280px, 78vw, 460px);
+  }
+
+  .stepper {
+    position: static;
+    transform: none;
+    width: 100%;
+    padding: 8px 20px 0;
+  }
+
+  .stepper-track {
+    flex-wrap: wrap;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .step button {
+    transition: none;
+  }
+}

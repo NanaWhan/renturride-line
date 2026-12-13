@@ -6,3 +6,5 @@ package-lock.json
 .claude
 .cursor
 *.md
+
+public/demo-3d/
