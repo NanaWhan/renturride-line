@@ -170,8 +170,29 @@ describe('renter tools', () => {
     const text = await tools.create_hold!.run({ option: 1, customerName: 'Ama', pickupArea: 'Osu' }, s);
     expect(text).toMatch(/^Error: I need the caller's mobile number/);
     expect(calls.map((c) => c.method)).toEqual(['searchCars']);
+    s.history.push({ role: 'user', content: 'My number is 024 412 3456' });
     await tools.create_hold!.run({ option: 1, customerName: 'Ama', pickupArea: 'Osu', customerPhone: '024 412 3456' }, s);
     expect(calls.at(-1)?.args[0]).toMatchObject({ customerPhone: '+233244123456' });
+  });
+
+  it('createHoldRefusesSameTurnRetryAfterMissingPhone', async () => {
+    const { backend, calls } = fakeBackend();
+    const { tools, s } = await searched(backend, session('client:renter-demo'));
+    await tools.create_hold!.run({ option: 1, customerName: 'Ama', pickupArea: 'Osu' }, s);
+    const retry = await tools.create_hold!.run({ option: 1, customerName: 'Ama', pickupArea: 'Osu', customerPhone: '0244998877' }, s);
+    expect(retry).toMatch(/^Error: stop and ask the caller for their mobile number/);
+    expect(calls.map((c) => c.method)).toEqual(['searchCars']);
+  });
+
+  it('createHoldRefusesPlaceholderPhoneNumbers', async () => {
+    const { backend, calls } = fakeBackend();
+    const { tools, s } = await searched(backend, session('client:renter-demo'));
+    for (const fake of ['0241234567', '0240000000', '0201111111']) {
+      s.history.push({ role: 'user', content: 'turn' });
+      const text = await tools.create_hold!.run({ option: 1, customerName: 'Ama', pickupArea: 'Osu', customerPhone: fake }, s);
+      expect(text).toMatch(/placeholder number/i);
+    }
+    expect(calls.map((c) => c.method)).toEqual(['searchCars']);
   });
 
   it('holdConflictIsSpeakable', async () => {

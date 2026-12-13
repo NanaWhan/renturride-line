@@ -53,4 +53,10 @@ describe('systemPromptFor', () => {
   it('renterPromptSaysToConfirmWithOwnerAfterHold', () => {
     expect(systemPromptFor('renter', now)).toMatch(/confirm_with_owner/);
   });
+
+  it('renterPromptAsksOneShortQuestionAndNeverInventsPhoneNumbers', () => {
+    const prompt = systemPromptFor('renter', now);
+    expect(prompt).toMatch(/one short question at a time/i);
+    expect(prompt).toMatch(/caller names or phone numbers/i);
+  });
 });

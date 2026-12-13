@@ -22,6 +22,7 @@ interface RenterState {
   hold?: { bookingId: string; car: string; start: string; end: string; area: string };
   ownerYes: Set<string>;
   ownerLinkExpiresAt: Map<string, string>;
+  missingPhoneAtUserTurns?: number;
 }
 
 const states = new WeakMap<CallSession, RenterState>();
@@ -63,6 +64,12 @@ const holdArgs = z.object({
 const statusArgs = z.object({ phone: z.string().optional(), reference: z.string().optional() });
 
 const referenceKey = (ref: string) => ref.replace(/[^a-z0-9]/gi, '').toUpperCase();
+
+const PLACEHOLDER_PHONE = /(?:1234567|0000000|1111111|2222222|9999999)$/;
+
+function userTurnCount(session: CallSession): number {
+  return session.history.filter((m) => m.role === 'user').length;
+}
 
 const INVALID_STATUS_PHONE = 'Error: that phone number is not valid. Ask the caller to say it again.';
 
@@ -133,8 +140,20 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
         if (!search || search.options.length === 0) return 'Error: search for cars first, then hold one of the options.';
         const car = search.options[parsed.data.option - 1];
         if (!car) return `Error: there is no option ${parsed.data.option}. Choose 1 to ${search.options.length}.`;
+        const userTurns = userTurnCount(session);
+        if (state.missingPhoneAtUserTurns !== undefined && state.missingPhoneAtUserTurns === userTurns) {
+          return 'Error: stop and ask the caller for their mobile number first. Wait for their reply before calling create_hold again.';
+        }
         const phone = toE164(parsed.data.customerPhone ?? session.facts.callerPhone ?? '');
-        if (!phone) return "Error: I need the caller's mobile number to text the payment link. Ask for it.";
+        if (!phone) {
+          state.missingPhoneAtUserTurns = userTurns;
+          return "Error: I need the caller's mobile number to text the payment link. Ask for it and wait for their reply.";
+        }
+        if (parsed.data.customerPhone !== undefined && PLACEHOLDER_PHONE.test(phone)) {
+          state.missingPhoneAtUserTurns = userTurns;
+          return 'Error: that looks like a placeholder number. Stop and ask the caller for their real mobile number before trying again.';
+        }
+        delete state.missingPhoneAtUserTurns;
 
         const result = await backend.createHold({
           vehicleId: car.vehicleId,

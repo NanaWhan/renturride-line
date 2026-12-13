@@ -98,4 +98,14 @@ describe('GroqProvider', () => {
     const events = await collect(new GroqProvider(client, 'm').stream([], [], new AbortController().signal));
     expect(events.at(-1)).toEqual({ type: 'done', usage: { inputTokens: 0, outputTokens: 0 } });
   });
+
+  it('usesLowReasoningEffortForGptOssModelsOnly', async () => {
+    const oss = fakeClient([{ choices: [{ delta: { content: 'ok' } }] }]);
+    await collect(new GroqProvider(oss.client, 'openai/gpt-oss-120b').stream([], [], new AbortController().signal));
+    expect(oss.requests[0]?.body).toMatchObject({ reasoning_effort: 'low' });
+
+    const other = fakeClient([{ choices: [{ delta: { content: 'ok' } }] }]);
+    await collect(new GroqProvider(other.client, 'llama-3.3-70b-versatile').stream([], [], new AbortController().signal));
+    expect(other.requests[0]?.body).not.toHaveProperty('reasoning_effort');
+  });
 });

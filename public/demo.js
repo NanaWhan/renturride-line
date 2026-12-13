@@ -158,10 +158,23 @@
     call: null,
   };
 
+  function setRenterHeld(held) {
+    if (!renter.call) return;
+    renter.call.mute(held);
+    var stream = typeof renter.call.getRemoteStream === 'function' ? renter.call.getRemoteStream() : null;
+    if (stream) {
+      stream.getAudioTracks().forEach(function (track) {
+        track.enabled = !held;
+      });
+    }
+    setStatus(renter.status, held ? 'On hold while you answer the owner phone.' : 'Connected. Say hello to the assistant.', false);
+  }
+
   function ownerIdle(text, isError) {
     owner.call = null;
     owner.incoming.hidden = true;
     owner.keypad.hidden = true;
+    setRenterHeld(false);
     setStatus(owner.status, text, isError);
   }
 
@@ -214,6 +227,7 @@
 
   owner.answerButton.addEventListener('click', function () {
     if (!owner.call) return;
+    setRenterHeld(true);
     owner.call.accept();
     owner.incoming.hidden = true;
     owner.keypad.hidden = false;

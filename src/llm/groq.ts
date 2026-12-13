@@ -49,6 +49,7 @@ export class GroqProvider implements LlmProvider {
       messages: toOpenAiMessages(messages),
       stream: true,
       stream_options: { include_usage: true },
+      ...(this.model.includes('gpt-oss') ? { reasoning_effort: 'low' as const } : {}),
       ...(tools.length > 0
         ? {
             tools: tools.map((t) => ({
