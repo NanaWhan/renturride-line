@@ -70,12 +70,33 @@ function recordDemoPaymentLink(
   }
 }
 
+function recordDemoEvent(
+  demoLinks: DemoLinkStore,
+  notice: { ownerTarget: string | undefined; step: string; detail: string; ms?: number },
+): void {
+  const pair = pairFromOwnerTarget(notice.ownerTarget);
+  if (pair) {
+    demoLinks.addEvent(pair, {
+      step: notice.step,
+      detail: notice.detail,
+      ...(notice.ms !== undefined ? { ms: notice.ms } : {}),
+    });
+  }
+}
+
 function defaultCoordinator(cfg: Config, demoLinks: DemoLinkStore): Coordinator {
   return new Coordinator({
     backend: BackendClient.fromConfig(cfg),
     placeCall: ownerCallPlacer(cfg),
     placeRenterCall: renterCallbackPlacer(cfg),
-    onPaymentLink: (notice) => recordDemoPaymentLink(demoLinks, notice),
+    onPaymentLink: (notice) => {
+      recordDemoPaymentLink(demoLinks, notice);
+      recordDemoEvent(demoLinks, {
+        ownerTarget: notice.ownerTarget,
+        step: 'payment_link',
+        detail: `Paystack test checkout link ready for ${notice.car}`,
+      });
+    },
     log: logEvent,
   });
 }
@@ -85,6 +106,7 @@ function defaultDeps(cfg: Config, coordinator: Coordinator, demoLinks: DemoLinkS
     coordinator,
     targetFor: (session) => session.facts.ownerTarget ?? cfg.OWNER_TARGET_FOR_PHONE_CALLERS,
     onPaymentLink: (notice) => recordDemoPaymentLink(demoLinks, notice),
+    onDemoEvent: (notice) => recordDemoEvent(demoLinks, notice),
   });
   const owner = ownerTools(coordinator);
   return {
@@ -93,17 +115,32 @@ function defaultDeps(cfg: Config, coordinator: Coordinator, demoLinks: DemoLinkS
     systemFor: (role) => systemPromptFor(role),
     logTurn: (entry) => {
       logEvent({ event: 'turn', ...entry });
+      const pair = demoLinks.pairForCall(entry.callSid);
+      if (pair && entry.msToFirstToken !== null) {
+        demoLinks.addEvent(pair, {
+          step: 'llm',
+          detail: entry.interrupted ? `Interrupted reply (${entry.provider})` : `Voice reply (${entry.provider})`,
+          ms: entry.msToFirstToken,
+        });
+      }
       void logTurn(entry).catch(() => undefined);
     },
     logEvent,
     onSetup: (session) => {
-      if (session.role !== 'owner') return;
+      if (session.role === 'renter') {
+        const pair = pairFromOwnerTarget(session.facts.ownerTarget);
+        if (pair) demoLinks.bindCall(session.callSid, pair);
+        return;
+      }
       const request = session.facts.bookingId ? coordinator.ownerRequest(session.facts.bookingId) : undefined;
       if (request) session.facts.request = ownerGreeting(request);
     },
     onDtmf: ownerKeyHandler(coordinator),
     onClose: (session) => {
-      if (session.role === 'renter') coordinator.onRenterHangup(session.callSid);
+      if (session.role === 'renter') {
+        coordinator.onRenterHangup(session.callSid);
+        demoLinks.unbindCall(session.callSid);
+      }
     },
   };
 }
@@ -160,6 +197,17 @@ export async function buildServer(
     }
     const found = demoLinks.get(pair);
     return reply.header('cache-control', 'no-store').send(found ? { ready: true, ...found } : { ready: false });
+  });
+
+  app.get('/demo/status', async (req, reply) => {
+    const pair = (req.query as Record<string, unknown>).pair;
+    if (typeof pair !== 'string' || !PAIR_PATTERN.test(pair)) {
+      return reply.code(400).send({ error: 'bad_pair' });
+    }
+    return reply.header('cache-control', 'no-store').send({
+      paymentLink: demoLinks.get(pair) ?? null,
+      events: demoLinks.getEvents(pair),
+    });
   });
 
   app.get('/token', async (req, reply) => {

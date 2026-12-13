@@ -22,16 +22,48 @@
         color: #4b5563;
         margin: 0 0 1.5rem;
       }
-      .payment-panel {
+      .bottom-grid {
         margin-top: 1.5rem;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 1.5rem;
+      }
+      .payment-panel,
+      .telemetry-panel {
+        flex: 1 1 18rem;
         background: #fff;
         border: 1px solid #d5d9df;
         border-radius: 12px;
         padding: 1.25rem;
       }
-      .payment-panel h2 {
+      .payment-panel h2,
+      .telemetry-panel h2 {
         font-size: 1rem;
         margin: 0 0 0.5rem;
+      }
+      .event-list {
+        list-style: none;
+        padding: 0;
+        margin: 0.75rem 0 0;
+        display: grid;
+        gap: 0.45rem;
+        font-size: 0.85rem;
+      }
+      .event-item {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 0.75rem;
+        padding: 0.45rem 0.65rem;
+        border-radius: 8px;
+        background: #f6f7f9;
+        border: 1px solid #e5e7eb;
+      }
+      .event-ms {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.78rem;
+        color: #0d7a4b;
+        white-space: nowrap;
       }
       .pay-link {
         display: inline-block;
@@ -103,8 +135,9 @@
       RentUrRide Line demo. You are talking to an AI assistant. The cars are demo cars and payments use Paystack test mode.
     </h1>
     <p class="sub-banner" id="area-hint">
-      Demo fleet areas in Accra: East Legon, Airport Residential, Osu, and Tema. Prices are in Ghana cedis. Try saying: "I need an automatic
-      car in East Legon from tomorrow 10am to Friday 6pm."
+      Demo fleet areas in Accra: East Legon, Airport Residential, Osu, and Tema. Prices are in Ghana cedis (rough USD ballpark available on
+      request). Try saying: "What do you recommend for a weekend trip from the airport?" You can interrupt the assistant mid-sentence to
+      change dates, gearbox, or budget.
     </p>
     <div class="phones">
       <section class="phone" id="renter-panel">
@@ -131,18 +164,28 @@
           <button id="owner-key-2" type="button">2</button>
           <button id="owner-hangup" class="secondary" type="button">Hang up</button>
         </div>
-        <p class="note">When the assistant calls the car owner, this phone rings. Press 1 to say yes or 2 to say no.</p>
+        <p class="note">
+          When the assistant calls the car owner, this phone rings. Press 1 to approve, or press 2 to hear the assistant recover live and
+          offer another car.
+        </p>
       </section>
     </div>
-    <section class="payment-panel" id="payment-panel">
-      <h2>Demo SMS / Payment link</h2>
-      <p class="status" id="payment-status">Waiting for owner confirmation.</p>
-      <a class="pay-link" id="payment-link" href="#" target="_blank" rel="noopener noreferrer" hidden>Open Paystack test checkout</a>
-      <p class="note">
-        SMS links deliver to Ghana (+233) numbers only. When the owner presses 1, the Paystack test checkout link also appears here so
-        international judges can test checkout directly.
-      </p>
-    </section>
+    <div class="bottom-grid">
+      <section class="payment-panel" id="payment-panel">
+        <h2>Demo SMS / Payment link</h2>
+        <p class="status" id="payment-status">Waiting for owner confirmation.</p>
+        <a class="pay-link" id="payment-link" href="#" target="_blank" rel="noopener noreferrer" hidden>Open Paystack test checkout</a>
+        <p class="note">
+          SMS links deliver to Ghana (+233) numbers only. When the owner presses 1, the Paystack test checkout link also appears here so
+          international judges can test checkout directly.
+        </p>
+      </section>
+      <section class="telemetry-panel" id="telemetry-panel">
+        <h2>Live orchestration &amp; latency</h2>
+        <p class="note" id="telemetry-empty">Call events and first-token LLM latency appear here live as you talk.</p>
+        <ul class="event-list" id="telemetry-list" hidden></ul>
+      </section>
+    </div>
     <script src="https://cdn.jsdelivr.net/npm/@twilio/voice-sdk@2.19.1/dist/twilio.min.js"></script>
     <script src="/demo.js"></script>
   </body>

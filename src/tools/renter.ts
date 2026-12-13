@@ -15,10 +15,18 @@ export interface PaymentLinkNotice {
   expiresAt: string;
 }
 
+export interface DemoEventNotice {
+  ownerTarget: string | undefined;
+  step: string;
+  detail: string;
+  ms?: number;
+}
+
 export interface RenterOwnerLink {
   coordinator: Pick<Coordinator, 'requestOwnerAnswer' | 'scheduleCallback'>;
   targetFor(session: CallSession): string;
   onPaymentLink?(notice: PaymentLinkNotice): void;
+  onDemoEvent?(notice: DemoEventNotice): void;
 }
 
 export const LET_ME_CHECK = 'Let me check with the owner. Stay on the line, it takes about a minute. ';
@@ -110,6 +118,7 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
           return 'Error: start and end must be ISO 8601 times like 2026-12-11T10:00:00Z; transmission is automatic or manual.';
         }
         const q = parsed.data;
+        const startedAt = Date.now();
         const result = await backend.searchCars({
           start: q.start,
           end: q.end,
@@ -118,6 +127,12 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
           ...(q.maxDailyRate !== undefined ? { maxDailyRate: q.maxDailyRate } : {}),
         });
         if (!result.ok) return `Error: ${result.message ?? `the search failed (${result.code}).`}`;
+        owner?.onDemoEvent?.({
+          ownerTarget: session.facts.ownerTarget,
+          step: 'search',
+          detail: `Searched fleet${q.area ? ` (${q.area})` : ' (all Accra)'}: ${result.value.length} car${result.value.length === 1 ? '' : 's'} free`,
+          ms: Date.now() - startedAt,
+        });
         stateOf(session).lastSearch = { start: q.start, end: q.end, options: result.value };
         if (result.value.length === 0) return 'No free cars for those dates and filters.';
         const count = result.value.length === 1 ? '1 free car.' : `${result.value.length} free cars.`;
@@ -184,6 +199,11 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
           area: parsed.data.pickupArea.trim(),
         };
         session.facts.heldCar = car.name;
+        owner?.onDemoEvent?.({
+          ownerTarget: session.facts.ownerTarget,
+          step: 'hold',
+          detail: `Held ${car.name} for 30 min (GHS ${result.value.totalAmount})`,
+        });
         return `Held the ${car.name} for 30 minutes, ${result.value.totalAmount} cedis in total. Next, the owner must confirm the car is free.`;
       },
     },
@@ -205,6 +225,11 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
             car: state.hold.car,
             paymentLink: result.value.paymentLink,
             expiresAt: result.value.expiresAt,
+          });
+          owner?.onDemoEvent?.({
+            ownerTarget: session.facts.ownerTarget,
+            step: 'payment_link',
+            detail: `Paystack test checkout link ready for ${state.hold.car}`,
           });
           return 'Payment link sent by text message to the caller.';
         }
@@ -307,6 +332,12 @@ function confirmWithOwner(owner: RenterOwnerLink, backend: RenterBackend): ToolR
         else say(STILL_WAITING);
       }, PROGRESS_EVERY_MS);
       try {
+        owner.onDemoEvent?.({
+          ownerTarget: session.facts.ownerTarget,
+          step: 'owner_call',
+          detail: `Calling car owner to confirm ${hold.car}`,
+        });
+        const startedAt = Date.now();
         const result = await owner.coordinator.requestOwnerAnswer({
           bookingId: hold.bookingId,
           renterCallSid: session.callSid,
@@ -315,6 +346,17 @@ function confirmWithOwner(owner: RenterOwnerLink, backend: RenterBackend): ToolR
           start: hold.start,
           end: hold.end,
           area: hold.area,
+        });
+        owner.onDemoEvent?.({
+          ownerTarget: session.facts.ownerTarget,
+          step: `owner_${result.outcome}`,
+          detail:
+            result.outcome === 'yes'
+              ? `Owner confirmed ${hold.car} is free`
+              : result.outcome === 'no'
+                ? `Owner said ${hold.car} is not free — pivoting to alternatives`
+                : `Owner did not answer in time (${result.outcome})`,
+          ms: Date.now() - startedAt,
         });
         if (result.outcome === 'yes') state.ownerYes.add(hold.bookingId);
         if (result.outcome === 'no_answer') {

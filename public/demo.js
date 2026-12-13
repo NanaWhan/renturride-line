@@ -13,38 +13,64 @@
   var pair = null;
   var paymentStatus = $('payment-status');
   var paymentLinkEl = $('payment-link');
-  var paymentPoll = null;
+  var telemetryEmpty = $('telemetry-empty');
+  var telemetryList = $('telemetry-list');
+  var statusPoll = null;
 
-  function stopPaymentPoll() {
-    if (paymentPoll) {
-      clearInterval(paymentPoll);
-      paymentPoll = null;
+  function stopStatusPoll() {
+    if (statusPoll) {
+      clearInterval(statusPoll);
+      statusPoll = null;
     }
   }
 
-  function pollPaymentLinkOnce() {
-    if (!pair || !paymentStatus || !paymentLinkEl) return;
-    fetch('/demo/payment-link?pair=' + encodeURIComponent(pair), { cache: 'no-store' })
+  function renderTelemetry(events) {
+    if (!telemetryList || !telemetryEmpty) return;
+    if (!events || events.length === 0) return;
+    telemetryEmpty.hidden = true;
+    telemetryList.hidden = false;
+    telemetryList.textContent = '';
+    events.slice(-10).forEach(function (ev) {
+      var li = document.createElement('li');
+      li.className = 'event-item';
+      var text = document.createElement('span');
+      text.textContent = ev.detail;
+      li.appendChild(text);
+      if (typeof ev.ms === 'number') {
+        var ms = document.createElement('span');
+        ms.className = 'event-ms';
+        ms.textContent = ev.ms + ' ms';
+        li.appendChild(ms);
+      }
+      telemetryList.appendChild(li);
+    });
+  }
+
+  function pollStatusOnce() {
+    if (!pair) return;
+    fetch('/demo/status?pair=' + encodeURIComponent(pair), { cache: 'no-store' })
       .then(function (res) {
         return res.ok ? res.json() : null;
       })
       .then(function (body) {
-        if (!body || !body.ready || !body.paymentLink) return;
-        stopPaymentPoll();
-        setStatus(paymentStatus, 'Payment link ready for ' + body.car + ' (Paystack test mode).', false);
-        paymentLinkEl.href = body.paymentLink;
-        paymentLinkEl.hidden = false;
+        if (!body) return;
+        renderTelemetry(body.events);
+        if (body.paymentLink && body.paymentLink.paymentLink && paymentStatus && paymentLinkEl) {
+          setStatus(paymentStatus, 'Payment link ready for ' + body.paymentLink.car + ' (Paystack test mode).', false);
+          paymentLinkEl.href = body.paymentLink.paymentLink;
+          paymentLinkEl.hidden = false;
+        }
       })
       .catch(function () {
         return null;
       });
   }
 
-  function startPaymentPoll() {
+  function startStatusPoll() {
     if (!pair) return;
-    stopPaymentPoll();
-    pollPaymentLinkOnce();
-    paymentPoll = setInterval(pollPaymentLinkOnce, 2500);
+    stopStatusPoll();
+    pollStatusOnce();
+    statusPoll = setInterval(pollStatusOnce, 1500);
   }
 
   function fetchToken(role) {
@@ -121,7 +147,7 @@
       renter.hangupButton.disabled = false;
       renter.incoming.hidden = true;
       setStatus(renter.status, 'Connected. Say hello to the assistant.', false);
-      startPaymentPoll();
+      startStatusPoll();
     });
     call.on('disconnect', function () {
       renterIdle('Call ended', false);
@@ -179,7 +205,7 @@
     if (renter.call) renter.call.accept();
   });
   window.addEventListener('pagehide', function () {
-    stopPaymentPoll();
+    stopStatusPoll();
     renterUnregister();
   });
   renter.hangupButton.addEventListener('click', function () {
@@ -290,8 +316,8 @@
         muteOwnerAudio();
         setRenterHeld(false);
         setStatus(owner.status, 'Confirmed. Returning to renter phone.', false);
-        startPaymentPoll();
       }
+      startStatusPoll();
     });
   });
 

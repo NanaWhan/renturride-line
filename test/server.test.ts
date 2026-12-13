@@ -63,13 +63,24 @@ describe('server', async () => {
       paymentLink: 'https://checkout.paystack.com/demo-abc',
       expiresAt: '2026-12-13T15:00:00Z',
     });
+
+    demoLinks.addEvent('a1b2c3d4', { step: 'search', detail: 'Searched fleet: 4 cars free', ms: 142 });
+    const status = await app.inject({ method: 'GET', url: '/demo/status?pair=a1b2c3d4' });
+    expect(status.statusCode).toBe(200);
+    expect(status.headers['cache-control']).toBe('no-store');
+    const body = status.json<{ paymentLink: { car: string }; events: { step: string; ms?: number }[] }>();
+    expect(body.paymentLink.car).toBe('Honda Civic 2021');
+    expect(body.events).toHaveLength(1);
+    expect(body.events[0]).toMatchObject({ step: 'search', ms: 142 });
   });
 
-  it('includes Accra demo areas and payment link panel on /demo', async () => {
+  it('includes Accra demo areas, barge-in cue, telemetry and payment link panel on /demo', async () => {
     const res = await app.inject({ method: 'GET', url: '/demo' });
     expect(res.statusCode).toBe(200);
     expect(res.body).toContain('East Legon, Airport Residential, Osu, and Tema');
     expect(res.body).toContain('Try saying:');
+    expect(res.body).toContain('interrupt the assistant mid-sentence');
     expect(res.body).toContain('id="payment-panel"');
+    expect(res.body).toContain('id="telemetry-panel"');
   });
 });

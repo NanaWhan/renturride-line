@@ -68,6 +68,8 @@ describe('systemPromptFor', () => {
     expect(prompt).toMatch(/without an area filter/i);
     expect(prompt).toMatch(/airport, use Airport Residential/i);
     expect(prompt).toMatch(/never dead-end the call/i);
+    expect(prompt).toMatch(/helpful local concierge/i);
+    expect(prompt).toMatch(/US dollar equivalent/i);
     expect(prompt).toMatch(/Ghana mobile numbers only/i);
     expect(prompt).toMatch(/demo web page/i);
   });

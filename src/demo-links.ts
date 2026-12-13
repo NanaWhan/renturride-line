@@ -4,33 +4,85 @@ export interface DemoPaymentLink {
   expiresAt: string;
 }
 
+export interface DemoEvent {
+  step: string;
+  detail: string;
+  ms?: number;
+  at: string;
+}
+
 const DEFAULT_TTL_MS = 2 * 60 * 60 * 1000;
+const MAX_EVENTS_PER_PAIR = 30;
 
 export class DemoLinkStore {
   private readonly links = new Map<string, DemoPaymentLink>();
+  private readonly events = new Map<string, DemoEvent[]>();
+  private readonly calls = new Map<string, string>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(private readonly ttlMs = DEFAULT_TTL_MS) {}
 
-  record(pair: string, link: DemoPaymentLink): void {
+  private touch(pair: string): void {
     const existing = this.timers.get(pair);
     if (existing) clearTimeout(existing);
-    this.links.set(pair, link);
     const timer = setTimeout(() => {
       this.links.delete(pair);
+      this.events.delete(pair);
       this.timers.delete(pair);
+      for (const [sid, p] of this.calls) {
+        if (p === pair) this.calls.delete(sid);
+      }
     }, this.ttlMs);
     timer.unref();
     this.timers.set(pair, timer);
+  }
+
+  record(pair: string, link: DemoPaymentLink): void {
+    this.links.set(pair, link);
+    this.touch(pair);
   }
 
   get(pair: string): DemoPaymentLink | undefined {
     return this.links.get(pair);
   }
 
+  addEvent(pair: string, event: Omit<DemoEvent, 'at'> & { at?: string }): void {
+    const list = this.events.get(pair) ?? [];
+    list.push({
+      step: event.step,
+      detail: event.detail,
+      ...(event.ms !== undefined ? { ms: Math.round(event.ms) } : {}),
+      at: event.at ?? new Date().toISOString(),
+    });
+    if (list.length > MAX_EVENTS_PER_PAIR) {
+      list.splice(0, list.length - MAX_EVENTS_PER_PAIR);
+    }
+    this.events.set(pair, list);
+    this.touch(pair);
+  }
+
+  getEvents(pair: string): DemoEvent[] {
+    return [...(this.events.get(pair) ?? [])];
+  }
+
+  bindCall(callSid: string, pair: string): void {
+    this.calls.set(callSid, pair);
+    this.touch(pair);
+  }
+
+  pairForCall(callSid: string): string | undefined {
+    return this.calls.get(callSid);
+  }
+
+  unbindCall(callSid: string): void {
+    this.calls.delete(callSid);
+  }
+
   clear(): void {
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
     this.links.clear();
+    this.events.clear();
+    this.calls.clear();
   }
 }
