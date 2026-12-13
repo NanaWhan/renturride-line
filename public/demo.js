@@ -60,7 +60,8 @@
         if (!body) return;
         renderTelemetry(body.events);
         if (body.paymentLink && body.paymentLink.paymentLink && paymentStatus && paymentLinkEl) {
-          setStatus(paymentStatus, 'Payment link ready for ' + body.paymentLink.car + ' (Paystack test mode).', false);
+          var refPart = body.paymentLink.reference ? ' Ref ' + body.paymentLink.reference + ' ·' : '';
+          setStatus(paymentStatus, 'Payment link ready for ' + body.paymentLink.car + '.' + refPart + ' Paystack test mode.', false);
           paymentLinkEl.href = body.paymentLink.paymentLink;
           paymentLinkEl.hidden = false;
         }

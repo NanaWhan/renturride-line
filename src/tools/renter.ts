@@ -13,6 +13,15 @@ export interface PaymentLinkNotice {
   car: string;
   paymentLink: string;
   expiresAt: string;
+  reference?: string;
+}
+
+export interface CallerKnownNotice {
+  ownerTarget: string | undefined;
+  customerName?: string;
+  customerPhone?: string;
+  lastCar?: string;
+  lastReference?: string;
 }
 
 export interface DemoEventNotice {
@@ -27,6 +36,7 @@ export interface RenterOwnerLink {
   targetFor(session: CallSession): string;
   onPaymentLink?(notice: PaymentLinkNotice): void;
   onDemoEvent?(notice: DemoEventNotice): void;
+  onCallerKnown?(notice: CallerKnownNotice): void;
 }
 
 export const LET_ME_CHECK = 'Let me check with the owner. Stay on the line, it takes about a minute. ';
@@ -72,10 +82,24 @@ const searchArgs = z.object({
 
 const holdArgs = z.object({
   option: z.number().int().positive(),
+  carName: z.string().trim().min(1).optional(),
   customerName: z.string().trim().min(1),
   pickupArea: z.string().trim().min(1),
   customerPhone: z.string().optional(),
 });
+
+function normalizeCar(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function carMatches(optionName: string, requested: string): boolean {
+  const a = normalizeCar(optionName);
+  const b = normalizeCar(requested);
+  return a !== '' && b !== '' && (a.includes(b) || b.includes(a));
+}
 
 const statusArgs = z.object({ phone: z.string().optional(), reference: z.string().optional() });
 
@@ -148,6 +172,7 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
           type: 'object',
           properties: {
             option: { type: 'integer', description: 'Option number from the last search' },
+            carName: { type: 'string', description: 'Exact car name the caller chose, e.g. Toyota Corolla' },
             customerName: { type: 'string' },
             pickupArea: { type: 'string' },
             customerPhone: { type: 'string', description: 'Only if the caller gave a different mobile number' },
@@ -161,13 +186,24 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
         const state = stateOf(session);
         const search = state.lastSearch;
         if (!search || search.options.length === 0) return 'Error: search for cars first, then hold one of the options.';
-        const car = search.options[parsed.data.option - 1];
+        let car = search.options[parsed.data.option - 1];
+        if (parsed.data.carName !== undefined) {
+          if (!car || !carMatches(car.name, parsed.data.carName)) {
+            const matched = search.options.filter((opt) => carMatches(opt.name, parsed.data.carName ?? ''));
+            if (matched.length === 1) {
+              car = matched[0];
+            } else {
+              const available = search.options.map((opt, idx) => `${idx + 1}: ${opt.name}`).join(', ');
+              return `Error: ${parsed.data.carName} does not match option ${parsed.data.option}. Current search options are ${available}. Pick the matching option.`;
+            }
+          }
+        }
         if (!car) return `Error: there is no option ${parsed.data.option}. Choose 1 to ${search.options.length}.`;
         const userTurns = userTurnCount(session);
         if (state.missingPhoneAtUserTurns !== undefined && state.missingPhoneAtUserTurns === userTurns) {
           return 'Error: stop and ask the caller for their mobile number first. Wait for their reply before calling create_hold again.';
         }
-        const phone = toE164(parsed.data.customerPhone ?? session.facts.callerPhone ?? '');
+        const phone = toE164(parsed.data.customerPhone ?? session.facts.customerPhone ?? session.facts.callerPhone ?? '');
         if (!phone) {
           state.missingPhoneAtUserTurns = userTurns;
           return "Error: I need the caller's mobile number to text the payment link. Ask for it and wait for their reply.";
@@ -199,6 +235,14 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
           area: parsed.data.pickupArea.trim(),
         };
         session.facts.heldCar = car.name;
+        session.facts.customerName = parsed.data.customerName;
+        session.facts.customerPhone = phone;
+        owner?.onCallerKnown?.({
+          ownerTarget: session.facts.ownerTarget,
+          customerName: parsed.data.customerName,
+          customerPhone: phone,
+          lastCar: car.name,
+        });
         owner?.onDemoEvent?.({
           ownerTarget: session.facts.ownerTarget,
           step: 'hold',
@@ -220,18 +264,37 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
         if (!state.ownerYes.has(state.hold.bookingId)) return 'Not sent: the owner has not confirmed the car yet.';
         const result = await backend.paymentLink(state.hold.bookingId);
         if (result.ok) {
+          let reference: string | undefined;
+          const lookupPhone = toE164(session.facts.customerPhone ?? session.facts.callerPhone ?? '');
+          if (lookupPhone) {
+            const list = await backend.bookingsByPhone(lookupPhone).catch(() => null);
+            if (list?.ok) {
+              const found = list.value.find((b) => b.bookingId === state.hold?.bookingId);
+              if (found?.displayId) reference = found.displayId;
+            }
+          }
+          if (reference) {
+            session.facts.bookingReference = reference;
+            owner?.onCallerKnown?.({
+              ownerTarget: session.facts.ownerTarget,
+              lastReference: reference,
+            });
+          }
           owner?.onPaymentLink?.({
             ownerTarget: session.facts.ownerTarget,
             car: state.hold.car,
             paymentLink: result.value.paymentLink,
             expiresAt: result.value.expiresAt,
+            ...(reference ? { reference } : {}),
           });
           owner?.onDemoEvent?.({
             ownerTarget: session.facts.ownerTarget,
             step: 'payment_link',
-            detail: `Paystack test checkout link ready for ${state.hold.car}`,
+            detail: `Paystack test checkout link ready for ${state.hold.car}${reference ? ` (${reference})` : ''}`,
           });
-          return 'Payment link sent by text message to the caller.';
+          return reference
+            ? `Payment link sent by text message to the caller. Booking reference is ${reference}. Tell the caller their booking reference.`
+            : 'Payment link sent by text message to the caller.';
         }
         if (result.code === 'owner_not_confirmed') return 'Not sent: the owner has not confirmed the car yet.';
         return `Error: ${result.message ?? `the payment link failed (${result.code}).`}`;
@@ -258,17 +321,18 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
         const parsed = statusArgs.safeParse(args);
         if (!parsed.success) return INVALID_STATUS_PHONE;
         const own = toE164(session.facts.callerPhone ?? '');
+        const verified = toE164(session.facts.customerPhone ?? '');
         let phone: string | null;
         let reference: string | undefined;
         if (parsed.data.phone !== undefined) {
           phone = toE164(parsed.data.phone);
           if (!phone) return INVALID_STATUS_PHONE;
-          if (phone !== own) {
+          if (phone !== own && phone !== verified) {
             reference = referenceKey(parsed.data.reference ?? '');
             if (!reference) return 'Error: for another phone number I also need the booking reference. Ask the caller for it.';
           }
         } else {
-          phone = own;
+          phone = own ?? verified;
           if (!phone) return 'Error: I need the phone number used for the booking. Ask the caller for it.';
         }
         const result = await backend.bookingsByPhone(phone);

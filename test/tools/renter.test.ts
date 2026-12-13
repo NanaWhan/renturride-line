@@ -224,8 +224,10 @@ describe('renter tools', () => {
     await tools.create_hold!.run({ option: 1, customerName: 'Ama', pickupArea: 'Osu' }, s);
     markOwnerYes(s, 'b1');
     const text = await tools.send_payment_link!.run({}, s);
-    expect(calls.at(-1)).toEqual({ method: 'paymentLink', args: ['b1'] });
-    expect(text).toBe('Payment link sent by text message to the caller.');
+    expect(calls).toContainEqual({ method: 'paymentLink', args: ['b1'] });
+    expect(text).toBe(
+      'Payment link sent by text message to the caller. Booking reference is RR-1001. Tell the caller their booking reference.',
+    );
   });
 
   it('bookingStatusUsesCallerPhone', async () => {
@@ -371,7 +373,9 @@ describe('confirm_with_owner', () => {
     const { tools, s } = await held(fakeOwner({ outcome: 'yes' }).owner, backendFake.backend);
     const text = await tools.confirm_with_owner!.run({}, s, ctx().ctx);
     expect(text).toBe('The owner confirmed the Toyota Corolla 2019 is free. Now call send_payment_link.');
-    expect(await tools.send_payment_link!.run({}, s)).toBe('Payment link sent by text message to the caller.');
+    expect(await tools.send_payment_link!.run({}, s)).toBe(
+      'Payment link sent by text message to the caller. Booking reference is RR-1001. Tell the caller their booking reference.',
+    );
   });
 
   it('noSaysWhenFreeAgain', async () => {
@@ -555,6 +559,64 @@ describe('confirm_with_owner', () => {
     expect(c.said).toHaveLength(1);
     finish({ outcome: 'yes' });
     await pending;
-    expect(await tools.send_payment_link!.run({}, s)).toBe('Payment link sent by text message to the caller.');
+    expect(await tools.send_payment_link!.run({}, s)).toBe(
+      'Payment link sent by text message to the caller. Booking reference is RR-1001. Tell the caller their booking reference.',
+    );
+  });
+
+  it('createHoldUsesCarNameToPreventOptionIndexMixups', async () => {
+    const twoCars = [
+      { ...corolla, vehicleId: 'v-rav4', name: 'Toyota RAV4 2021' },
+      { ...corolla, vehicleId: 'v-corolla', name: 'Toyota Corolla 2019' },
+    ];
+    const b = fakeBackend({ searchCars: async () => ({ ok: true, value: twoCars }) });
+    const tools = renterTools(b.backend);
+    const s = session();
+    await tools.search_cars!.run(searchArgs, s);
+    const text = await tools.create_hold!.run({ option: 1, carName: 'Toyota Corolla', customerName: 'Trish', pickupArea: 'Osu' }, s);
+    expect(text).toContain('Held the Toyota Corolla 2019');
+    expect(s.facts.customerName).toBe('Trish');
+    expect(s.facts.customerPhone).toBe('+233244123456');
+  });
+
+  it('createHoldRejectsUnknownCarName', async () => {
+    const b = fakeBackend();
+    const tools = renterTools(b.backend);
+    const s = session();
+    await tools.search_cars!.run(searchArgs, s);
+    const text = await tools.create_hold!.run({ option: 1, carName: 'Honda Civic', customerName: 'Trish', pickupArea: 'Osu' }, s);
+    expect(text).toContain('Honda Civic does not match option 1');
+  });
+
+  it('browserDemoCallerCanCheckStatusWithoutReferenceUsingRememberedPhone', async () => {
+    const b = fakeBackend({
+      bookingsByPhone: async () => ({
+        ok: true,
+        value: [
+          {
+            bookingId: 'b1',
+            displayId: 'RR-2045',
+            carName: 'Toyota Corolla 2019',
+            start: '2026-12-11T10:00:00Z',
+            end: '2026-12-13T18:00:00Z',
+            status: 'Confirmed',
+            paid: true,
+          },
+        ],
+      }),
+    });
+    const f = fakeOwner({ outcome: 'yes' });
+    const tools = renterTools(b.backend, f.owner);
+    const s = session('client:renter-demo');
+    await tools.search_cars!.run(searchArgs, s);
+    await tools.create_hold!.run({ option: 1, customerName: 'Trish', pickupArea: 'Osu', customerPhone: '0209998512' }, s);
+    await tools.confirm_with_owner!.run({}, s, ctx().ctx);
+    const linkMsg = await tools.send_payment_link!.run({}, s);
+    expect(linkMsg).toContain('Booking reference is RR-2045');
+    const statusMsg = await tools.get_booking_status!.run({}, s);
+    expect(statusMsg).toContain('Booking RR-2045');
+    expect(statusMsg).toContain('paid');
+    const otherMsg = await tools.get_booking_status!.run({ phone: '0244999999' }, s);
+    expect(otherMsg).toContain('also need the booking reference');
   });
 });

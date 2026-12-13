@@ -60,7 +60,7 @@ function logEvent(entry: Record<string, unknown>): void {
 
 function recordDemoPaymentLink(
   demoLinks: DemoLinkStore,
-  notice: { ownerTarget: string | undefined; car: string; paymentLink: string; expiresAt: string },
+  notice: { ownerTarget: string | undefined; car: string; paymentLink: string; expiresAt: string; reference?: string },
 ): void {
   const pair = pairFromOwnerTarget(notice.ownerTarget);
   if (pair) {
@@ -68,8 +68,14 @@ function recordDemoPaymentLink(
       car: notice.car,
       paymentLink: notice.paymentLink,
       expiresAt: notice.expiresAt,
+      ...(notice.reference ? { reference: notice.reference } : {}),
     });
   }
+}
+
+function briefLine(text: string, max = 110): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
 }
 
 function recordDemoEvent(
@@ -109,6 +115,17 @@ function defaultDeps(cfg: Config, coordinator: Coordinator, demoLinks: DemoLinkS
     targetFor: (session) => session.facts.ownerTarget ?? cfg.OWNER_TARGET_FOR_PHONE_CALLERS,
     onPaymentLink: (notice) => recordDemoPaymentLink(demoLinks, notice),
     onDemoEvent: (notice) => recordDemoEvent(demoLinks, notice),
+    onCallerKnown: (notice) => {
+      const pair = pairFromOwnerTarget(notice.ownerTarget);
+      if (pair) {
+        demoLinks.rememberCaller(pair, {
+          ...(notice.customerName ? { customerName: notice.customerName } : {}),
+          ...(notice.customerPhone ? { customerPhone: notice.customerPhone } : {}),
+          ...(notice.lastCar ? { lastCar: notice.lastCar } : {}),
+          ...(notice.lastReference ? { lastReference: notice.lastReference } : {}),
+        });
+      }
+    },
   });
   const owner = ownerTools(coordinator);
   return {
@@ -131,11 +148,32 @@ function defaultDeps(cfg: Config, coordinator: Coordinator, demoLinks: DemoLinkS
     onSetup: (session) => {
       if (session.role === 'renter') {
         const pair = pairFromOwnerTarget(session.facts.ownerTarget);
-        if (pair) demoLinks.bindCall(session.callSid, pair);
+        if (pair) {
+          demoLinks.bindCall(session.callSid, pair);
+          const remembered = demoLinks.getCaller(pair);
+          if (remembered?.customerName) session.facts.customerName = remembered.customerName;
+          if (remembered?.customerPhone) session.facts.customerPhone = remembered.customerPhone;
+          if (remembered?.lastCar) session.facts.lastCar = remembered.lastCar;
+          if (remembered?.lastReference) session.facts.bookingReference = remembered.lastReference;
+        }
         return;
       }
       const request = session.facts.bookingId ? coordinator.ownerRequest(session.facts.bookingId) : undefined;
       if (request) session.facts.request = ownerGreeting(request);
+    },
+    onUserPrompt: (session, text) => {
+      if (session.role !== 'renter') return;
+      const pair = demoLinks.pairForCall(session.callSid);
+      if (pair && text.trim()) {
+        demoLinks.addEvent(pair, { step: 'caller', detail: briefLine(text) });
+      }
+    },
+    onAssistantReply: (session, text) => {
+      if (session.role !== 'renter') return;
+      const pair = demoLinks.pairForCall(session.callSid);
+      if (pair && text.trim()) {
+        demoLinks.addEvent(pair, { step: 'assistant', detail: briefLine(text) });
+      }
     },
     onDtmf: ownerKeyHandler(coordinator),
     onClose: (session) => {

@@ -60,6 +60,8 @@ export interface RelayDeps {
   logTurn(entry: TurnLog): void;
   logEvent(entry: Record<string, unknown>): void;
   onSetup?(session: CallSession): void;
+  onUserPrompt?(session: CallSession, text: string): void;
+  onAssistantReply?(session: CallSession, text: string): void;
   onDtmf?(session: CallSession, digit: string, io: { say(text: string): void; end(): void }): boolean;
   onClose?(session: CallSession): void;
   registry?: CallRegistry;
@@ -132,6 +134,7 @@ export function handleRelaySocket(socket: RelaySocket, deps: RelayDeps): { sessi
       return;
     }
     session.abort();
+    deps.onUserPrompt?.(session, userText);
     session.history.push({ role: 'user', content: userText });
     const runQueued = () => {
       const queued = session.queuedPrompt;
@@ -144,6 +147,8 @@ export function handleRelaySocket(socket: RelaySocket, deps: RelayDeps): { sessi
       log: (log) => deps.logTurn(log),
     })
       .then(() => {
+        const spoken = session.currentReply?.message.content.trim();
+        if (spoken) deps.onAssistantReply?.(session, spoken);
         if (session.endRequested) scheduleEnd(current, deps.endDelayMs ?? END_DELAY_MS);
         runQueued();
       })
