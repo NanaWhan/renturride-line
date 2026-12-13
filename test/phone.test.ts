@@ -13,9 +13,12 @@ describe('toE164', () => {
     expect(toE164(raw)).toBe(expected);
   });
 
-  it.each(['client:renter-demo', '12ab', '', '   ', '024412', '+1234567890123456', '02441234567'])('returns null for %s', (raw) => {
-    expect(toE164(raw)).toBeNull();
-  });
+  it.each(['client:renter-demo', '12ab', '', '   ', '024412', '+1234567890123456', '02441234567', '+23324412345', '+2332441234567'])(
+    'returns null for %s',
+    (raw) => {
+      expect(toE164(raw)).toBeNull();
+    },
+  );
 });
 
 describe('maskPhone', () => {

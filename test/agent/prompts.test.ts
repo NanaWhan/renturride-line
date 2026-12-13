@@ -58,5 +58,6 @@ describe('systemPromptFor', () => {
     const prompt = systemPromptFor('renter', now);
     expect(prompt).toMatch(/one short question at a time/i);
     expect(prompt).toMatch(/caller names or phone numbers/i);
+    expect(prompt).toMatch(/repeat it back digit by digit/i);
   });
 });

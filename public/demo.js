@@ -234,9 +234,26 @@
     setStatus(owner.status, 'On a call. Press 1 for yes or 2 for no.', false);
   });
 
+  function muteOwnerAudio() {
+    if (!owner.call) return;
+    owner.call.mute(true);
+    var stream = typeof owner.call.getRemoteStream === 'function' ? owner.call.getRemoteStream() : null;
+    if (stream) {
+      stream.getAudioTracks().forEach(function (track) {
+        track.enabled = false;
+      });
+    }
+  }
+
   ['1', '2'].forEach(function (digit) {
     $('owner-key-' + digit).addEventListener('click', function () {
-      if (owner.call) owner.call.sendDigits(digit);
+      if (!owner.call) return;
+      owner.call.sendDigits(digit);
+      if (digit === '1') {
+        muteOwnerAudio();
+        setRenterHeld(false);
+        setStatus(owner.status, 'Confirmed. Returning to renter phone.', false);
+      }
     });
   });
 
