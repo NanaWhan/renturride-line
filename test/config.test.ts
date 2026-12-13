@@ -8,6 +8,12 @@ describe('loadConfig', () => {
     expect(cfg.PORT).toBe(8080);
     expect(cfg.GROQ_MODEL).toBe('openai/gpt-oss-120b');
     expect(cfg.OWNER_TARGET_FOR_PHONE_CALLERS).toBe('simulated');
+    expect(cfg.TTS_PROVIDER).toBe('ElevenLabs');
+    expect(cfg.TTS_VOICE).toBe('21m00Tcm4TlvDq8ikWAM-flash_v2_5-0.88_0.75_0.85');
+  });
+
+  it('rejects an unsupported TTS provider', () => {
+    expect(() => loadConfig({ ...testEnv, TTS_PROVIDER: 'Other' })).toThrow(/TTS_PROVIDER/);
   });
 
   it('throws naming every missing required key', () => {

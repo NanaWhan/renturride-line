@@ -24,12 +24,14 @@ function relayTwiml(cfg: Config, greeting: string, allParams: Record<string, str
   const parameterTags = Object.entries(allParams)
     .map(([name, value]) => `<Parameter name="${escapeXml(name)}" value="${escapeXml(value)}"/>`)
     .join('');
-  const voice = cfg.TTS_VOICE ? ` voice="${escapeXml(cfg.TTS_VOICE)}"` : '';
+  const normalization = cfg.TTS_PROVIDER === 'ElevenLabs' ? ' elevenlabsTextNormalization="on"' : '';
   return (
     '<?xml version="1.0" encoding="UTF-8"?><Response>' +
     `<Connect action="https://${cfg.PUBLIC_HOST}/connect-action">` +
     `<ConversationRelay url="wss://${cfg.PUBLIC_HOST}/ws" welcomeGreeting="${escapeXml(greeting)}"` +
-    ` dtmfDetection="true" interruptible="any" ignoreBackchannel="true" applicationReconnect="true"${voice}>` +
+    ` ttsProvider="${escapeXml(cfg.TTS_PROVIDER)}" voice="${escapeXml(cfg.TTS_VOICE)}"${normalization}` +
+    ` dtmfDetection="true" interruptible="any" ignoreBackchannel="true"` +
+    ` turnDetection="true" turnMinSilence="700" speechTimeout="2500" applicationReconnect="true">` +
     parameterTags +
     '</ConversationRelay></Connect></Response>'
   );
