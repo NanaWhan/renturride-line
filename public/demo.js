@@ -94,6 +94,7 @@
   }
 
   var renter = {
+    panel: $('renter-panel'),
     status: $('renter-status'),
     callButton: $('renter-call'),
     hangupButton: $('renter-hangup'),
@@ -105,11 +106,16 @@
     epoch: 0,
   };
 
+  function setPanelState(panel, state) {
+    if (panel) panel.setAttribute('data-state', state);
+  }
+
   function renterIdle(text, isError) {
     renter.call = null;
     renter.callButton.disabled = false;
     renter.hangupButton.disabled = true;
     renter.incoming.hidden = true;
+    setPanelState(renter.panel, 'idle');
     setStatus(renter.status, text, isError);
   }
 
@@ -146,6 +152,7 @@
     call.on('accept', function () {
       renter.hangupButton.disabled = false;
       renter.incoming.hidden = true;
+      setPanelState(renter.panel, 'connected');
       setStatus(renter.status, 'Connected. Say hello to the assistant.', false);
       startStatusPoll();
     });
@@ -165,6 +172,7 @@
   function renterStart() {
     renterUnregister();
     renter.callButton.disabled = true;
+    setPanelState(renter.panel, 'calling');
     setStatus(renter.status, 'Getting ready', false);
     fetchToken('renter')
       .then(function (token) {
@@ -186,6 +194,7 @@
           renterWire(call);
           renter.callButton.disabled = true;
           renter.incoming.hidden = false;
+          setPanelState(renter.panel, 'ringing');
           setStatus(renter.status, 'The assistant is calling you back', false);
         });
         setStatus(renter.status, 'Calling', false);
@@ -213,6 +222,7 @@
   });
 
   var owner = {
+    panel: $('owner-panel'),
     status: $('owner-status'),
     incoming: $('owner-incoming'),
     keypad: $('owner-keypad'),
@@ -230,6 +240,7 @@
         track.enabled = !held;
       });
     }
+    setPanelState(renter.panel, held ? 'held' : 'connected');
     setStatus(renter.status, held ? 'On hold while you answer the owner phone.' : 'Connected. Say hello to the assistant.', false);
   }
 
@@ -237,6 +248,7 @@
     owner.call = null;
     owner.incoming.hidden = true;
     owner.keypad.hidden = true;
+    setPanelState(owner.panel, 'idle');
     setRenterHeld(false);
     setStatus(owner.status, text, isError);
   }
@@ -275,6 +287,7 @@
         });
         owner.device.on('incoming', function (call) {
           ownerAttach(call);
+          setPanelState(owner.panel, 'ringing');
           setStatus(owner.status, 'Incoming call', false);
           owner.incoming.hidden = false;
         });
@@ -294,6 +307,7 @@
     owner.call.accept();
     owner.incoming.hidden = true;
     owner.keypad.hidden = false;
+    setPanelState(owner.panel, 'connected');
     setStatus(owner.status, 'On a call. Press 1 for yes or 2 for no.', false);
   });
 
