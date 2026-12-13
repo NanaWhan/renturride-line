@@ -69,6 +69,7 @@ describe('server', async () => {
     const res = await app.inject({ method: 'GET', url: '/demo' });
     expect(res.statusCode).toBe(200);
     expect(res.body).toContain('East Legon, Airport Residential, Osu, and Tema');
+    expect(res.body).toContain('Try saying:');
     expect(res.body).toContain('id="payment-panel"');
   });
 });

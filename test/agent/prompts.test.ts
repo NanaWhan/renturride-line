@@ -67,6 +67,7 @@ describe('systemPromptFor', () => {
     expect(prompt).toMatch(/East Legon, Airport Residential, Osu, and Tema/);
     expect(prompt).toMatch(/without an area filter/i);
     expect(prompt).toMatch(/airport, use Airport Residential/i);
+    expect(prompt).toMatch(/never dead-end the call/i);
     expect(prompt).toMatch(/Ghana mobile numbers only/i);
     expect(prompt).toMatch(/demo web page/i);
   });
