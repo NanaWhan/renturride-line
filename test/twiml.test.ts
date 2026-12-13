@@ -19,8 +19,8 @@ describe('renterTwiml', () => {
     expect(xml).toContain('interruptible="any"');
     expect(xml).toContain('ignoreBackchannel="true"');
     expect(xml).toContain('turnDetection="true"');
-    expect(xml).toContain('turnMinSilence="700"');
-    expect(xml).toContain('speechTimeout="2500"');
+    expect(xml).toContain('turnMinSilence="1500"');
+    expect(xml).toContain('speechTimeout="3500"');
     expect(xml).toContain('applicationReconnect="true"');
   });
 

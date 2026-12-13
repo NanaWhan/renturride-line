@@ -66,7 +66,10 @@ function defaultDeps(cfg: Config, coordinator: Coordinator): RelayDeps {
     provider: new FallbackProvider(GroqProvider.fromConfig(cfg), GeminiProvider.fromConfig(cfg)),
     toolsFor: (role) => (role === 'renter' ? renter : owner),
     systemFor: (role) => systemPromptFor(role),
-    logTurn: (entry) => void logTurn(entry).catch(() => undefined),
+    logTurn: (entry) => {
+      logEvent({ event: 'turn', ...entry });
+      void logTurn(entry).catch(() => undefined);
+    },
     logEvent,
     onSetup: (session) => {
       if (session.role !== 'owner') return;
