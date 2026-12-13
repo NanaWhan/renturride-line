@@ -2,6 +2,7 @@ export interface DemoPaymentLink {
   car: string;
   paymentLink: string;
   expiresAt: string;
+  reference?: string;
 }
 
 export interface DemoEvent {
@@ -11,12 +12,20 @@ export interface DemoEvent {
   at: string;
 }
 
+export interface DemoCallerMemory {
+  customerName?: string;
+  customerPhone?: string;
+  lastCar?: string;
+  lastReference?: string;
+}
+
 const DEFAULT_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_EVENTS_PER_PAIR = 30;
 
 export class DemoLinkStore {
   private readonly links = new Map<string, DemoPaymentLink>();
   private readonly events = new Map<string, DemoEvent[]>();
+  private readonly callers = new Map<string, DemoCallerMemory>();
   private readonly calls = new Map<string, string>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -28,6 +37,7 @@ export class DemoLinkStore {
     const timer = setTimeout(() => {
       this.links.delete(pair);
       this.events.delete(pair);
+      this.callers.delete(pair);
       this.timers.delete(pair);
       for (const [sid, p] of this.calls) {
         if (p === pair) this.calls.delete(sid);
@@ -44,6 +54,17 @@ export class DemoLinkStore {
 
   get(pair: string): DemoPaymentLink | undefined {
     return this.links.get(pair);
+  }
+
+  rememberCaller(pair: string, patch: DemoCallerMemory): void {
+    const current = this.callers.get(pair) ?? {};
+    this.callers.set(pair, { ...current, ...patch });
+    this.touch(pair);
+  }
+
+  getCaller(pair: string): DemoCallerMemory | undefined {
+    const found = this.callers.get(pair);
+    return found ? { ...found } : undefined;
   }
 
   addEvent(pair: string, event: Omit<DemoEvent, 'at'> & { at?: string }): void {
@@ -83,6 +104,7 @@ export class DemoLinkStore {
     this.timers.clear();
     this.links.clear();
     this.events.clear();
+    this.callers.clear();
     this.calls.clear();
   }
 }

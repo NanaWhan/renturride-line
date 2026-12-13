@@ -16,27 +16,45 @@ function sessionWithTurns(n: number): CallSession {
 }
 
 describe('CallSession', () => {
-  it('trimKeepsFactsAndLastSixTurns', () => {
-    const s = sessionWithTurns(9);
+  it('trimKeepsFactsAndLastFourteenTurns', () => {
+    const s = sessionWithTurns(16);
     s.facts.dates = 'Fri 10am to Sun 6pm';
     s.facts.area = 'East Legon';
     const messages = s.trimmedMessages('SYSTEM');
     expect(messages[0]).toEqual({ role: 'system', content: 'SYSTEM' });
     expect(messages[1]).toEqual({ role: 'system', content: 'Known so far: dates: Fri 10am to Sun 6pm; area: East Legon.' });
     const users = messages.filter((m) => m.role === 'user').map((m) => ('content' in m ? m.content : ''));
-    expect(users).toEqual(['user 4', 'user 5', 'user 6', 'user 7', 'user 8', 'user 9']);
+    expect(users).toEqual([
+      'user 3',
+      'user 4',
+      'user 5',
+      'user 6',
+      'user 7',
+      'user 8',
+      'user 9',
+      'user 10',
+      'user 11',
+      'user 12',
+      'user 13',
+      'user 14',
+      'user 15',
+      'user 16',
+    ]);
     expect(messages.some((m) => m.role === 'tool')).toBe(true);
-    expect(messages.at(-1)).toEqual({ role: 'assistant', content: 'assistant 9' });
+    expect(messages.at(-1)).toEqual({ role: 'assistant', content: 'assistant 16' });
   });
 
-  it('factsLineSaysCallerPhoneIsKnownWithoutTheNumber', () => {
+  it('factsLineSaysCallerPhoneAndCustomerPhoneAreKnownWithoutTheNumbers', () => {
     const s = sessionWithTurns(1);
     s.facts.callerPhone = '+233244000000';
+    s.facts.customerPhone = '+233541111111';
     s.facts.area = 'Osu';
     const line = s.trimmedMessages('SYSTEM')[1];
-    expect(line).toEqual({ role: 'system', content: 'Known so far: callerPhone: known; area: Osu.' });
+    expect(line).toEqual({ role: 'system', content: 'Known so far: callerPhone: known; customerPhone: known; area: Osu.' });
     expect(JSON.stringify(s.trimmedMessages('SYSTEM'))).not.toContain('233244000000');
+    expect(JSON.stringify(s.trimmedMessages('SYSTEM'))).not.toContain('233541111111');
     expect(s.facts.callerPhone).toBe('+233244000000');
+    expect(s.facts.customerPhone).toBe('+233541111111');
   });
 
   it('trimOmitsFactsLineWhenNoFacts', () => {

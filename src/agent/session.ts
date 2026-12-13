@@ -8,7 +8,7 @@ export interface AssistantText {
   content: string;
 }
 
-const KEPT_USER_TURNS = 6;
+const KEPT_USER_TURNS = 14;
 
 export const HOLD_ON = "I'm still waiting for the owner, I'll be right with you. ";
 
@@ -44,7 +44,7 @@ export class CallSession {
     const messages: ChatMessage[] = [{ role: 'system', content: system }];
     const facts = Object.entries(this.facts);
     if (facts.length > 0) {
-      const known = facts.map(([k, v]) => `${k}: ${k === 'callerPhone' ? 'known' : v}`);
+      const known = facts.map(([k, v]) => `${k}: ${k === 'callerPhone' || k === 'customerPhone' ? 'known' : v}`);
       messages.push({ role: 'system', content: `Known so far: ${known.join('; ')}.` });
     }
     const userIndexes = this.history.flatMap((m, i) => (m.role === 'user' ? [i] : []));
