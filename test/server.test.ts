@@ -1,11 +1,13 @@
 import twilio from 'twilio';
 import { afterAll, describe, expect, it } from 'vitest';
+import { DemoLinkStore } from '../src/demo-links.js';
 import { buildServer } from '../src/server.js';
 import { testConfig } from './helpers.js';
 
 describe('server', async () => {
   const cfg = testConfig();
-  const app = await buildServer(cfg);
+  const demoLinks = new DemoLinkStore();
+  const app = await buildServer(cfg, { demoLinks });
   afterAll(() => app.close());
 
   it('reports health', async () => {
@@ -35,5 +37,38 @@ describe('server', async () => {
       payload: 'CallSid=CA1',
     });
     expect(res.statusCode).toBe(403);
+  });
+
+  it('serves demo payment link per pair and rejects bad pairs', async () => {
+    const bad = await app.inject({ method: 'GET', url: '/demo/payment-link?pair=not-valid' });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.json()).toEqual({ error: 'bad_pair' });
+
+    const waiting = await app.inject({ method: 'GET', url: '/demo/payment-link?pair=a1b2c3d4' });
+    expect(waiting.statusCode).toBe(200);
+    expect(waiting.headers['cache-control']).toBe('no-store');
+    expect(waiting.json()).toEqual({ ready: false });
+
+    demoLinks.record('a1b2c3d4', {
+      car: 'Honda Civic 2021',
+      paymentLink: 'https://checkout.paystack.com/demo-abc',
+      expiresAt: '2026-12-13T15:00:00Z',
+    });
+
+    const ready = await app.inject({ method: 'GET', url: '/demo/payment-link?pair=a1b2c3d4' });
+    expect(ready.statusCode).toBe(200);
+    expect(ready.json()).toEqual({
+      ready: true,
+      car: 'Honda Civic 2021',
+      paymentLink: 'https://checkout.paystack.com/demo-abc',
+      expiresAt: '2026-12-13T15:00:00Z',
+    });
+  });
+
+  it('includes Accra demo areas and payment link panel on /demo', async () => {
+    const res = await app.inject({ method: 'GET', url: '/demo' });
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toContain('East Legon, Airport Residential, Osu, and Tema');
+    expect(res.body).toContain('id="payment-panel"');
   });
 });

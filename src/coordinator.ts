@@ -29,6 +29,7 @@ export interface CoordinatorDeps {
   backend: CoordinatorBackend;
   placeCall(target: string, bookingId: string): Promise<string>;
   placeRenterCall?(target: string, bookingId: string): Promise<string>;
+  onPaymentLink?(notice: { ownerTarget: string; car: string; paymentLink: string; expiresAt: string }): void;
   log(entry: Record<string, unknown>): void;
   simulatedYesMs?: number;
   forgetAfterMs?: number;
@@ -260,7 +261,14 @@ export class Coordinator {
     if (outcome === 'yes') {
       try {
         const link = await this.deps.backend.paymentLink(bookingId);
-        if (!link.ok) {
+        if (link.ok) {
+          this.deps.onPaymentLink?.({
+            ownerTarget: this.entries.get(bookingId)?.request.ownerTarget ?? '',
+            car: callback.car,
+            paymentLink: link.value.paymentLink,
+            expiresAt: link.value.expiresAt,
+          });
+        } else {
           kind = 'expired';
           this.deps.log({ event: 'payment_link_refused', bookingId, code: link.code });
         }
@@ -287,6 +295,17 @@ export class Coordinator {
   private async sendLinkDirectly(bookingId: string): Promise<void> {
     try {
       const link = await this.deps.backend.paymentLink(bookingId);
+      if (link.ok) {
+        const entry = this.entries.get(bookingId);
+        if (entry) {
+          this.deps.onPaymentLink?.({
+            ownerTarget: entry.request.ownerTarget,
+            car: entry.request.car,
+            paymentLink: link.value.paymentLink,
+            expiresAt: link.value.expiresAt,
+          });
+        }
+      }
       this.deps.log(
         link.ok ? { event: 'payment_link_sent_after_late_yes', bookingId } : { event: 'payment_link_refused', bookingId, code: link.code },
       );

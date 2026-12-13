@@ -11,6 +11,41 @@
   }
 
   var pair = null;
+  var paymentStatus = $('payment-status');
+  var paymentLinkEl = $('payment-link');
+  var paymentPoll = null;
+
+  function stopPaymentPoll() {
+    if (paymentPoll) {
+      clearInterval(paymentPoll);
+      paymentPoll = null;
+    }
+  }
+
+  function pollPaymentLinkOnce() {
+    if (!pair || !paymentStatus || !paymentLinkEl) return;
+    fetch('/demo/payment-link?pair=' + encodeURIComponent(pair), { cache: 'no-store' })
+      .then(function (res) {
+        return res.ok ? res.json() : null;
+      })
+      .then(function (body) {
+        if (!body || !body.ready || !body.paymentLink) return;
+        stopPaymentPoll();
+        setStatus(paymentStatus, 'Payment link ready for ' + body.car + ' (Paystack test mode).', false);
+        paymentLinkEl.href = body.paymentLink;
+        paymentLinkEl.hidden = false;
+      })
+      .catch(function () {
+        return null;
+      });
+  }
+
+  function startPaymentPoll() {
+    if (!pair) return;
+    stopPaymentPoll();
+    pollPaymentLinkOnce();
+    paymentPoll = setInterval(pollPaymentLinkOnce, 2500);
+  }
 
   function fetchToken(role) {
     var url = '/token?role=' + role + (pair ? '&pair=' + pair : '');
@@ -86,6 +121,7 @@
       renter.hangupButton.disabled = false;
       renter.incoming.hidden = true;
       setStatus(renter.status, 'Connected. Say hello to the assistant.', false);
+      startPaymentPoll();
     });
     call.on('disconnect', function () {
       renterIdle('Call ended', false);
@@ -143,6 +179,7 @@
     if (renter.call) renter.call.accept();
   });
   window.addEventListener('pagehide', function () {
+    stopPaymentPoll();
     renterUnregister();
   });
   renter.hangupButton.addEventListener('click', function () {
@@ -253,6 +290,7 @@
         muteOwnerAudio();
         setRenterHeld(false);
         setStatus(owner.status, 'Confirmed. Returning to renter phone.', false);
+        startPaymentPoll();
       }
     });
   });

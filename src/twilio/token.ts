@@ -6,6 +6,12 @@ export type DemoRole = 'renter' | 'owner';
 
 export const PAIR_PATTERN = /^[0-9a-f]{8}$/;
 export const RENTER_CLIENT_PATTERN = /^client:renter-([0-9a-f]{8})$/;
+export const OWNER_CLIENT_PATTERN = /^client:owner-([0-9a-f]{8})$/;
+
+export function pairFromOwnerTarget(target: string | undefined): string | null {
+  if (!target) return null;
+  return OWNER_CLIENT_PATTERN.exec(target)?.[1] ?? null;
+}
 
 export function newPair(): string {
   return randomBytes(4).toString('hex');

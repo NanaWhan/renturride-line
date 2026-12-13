@@ -14,8 +14,37 @@
       }
       h1 {
         font-size: 1.1rem;
-        margin: 0 0 1.5rem;
+        margin: 0 0 0.4rem;
         line-height: 1.4;
+      }
+      .sub-banner {
+        font-size: 0.9rem;
+        color: #4b5563;
+        margin: 0 0 1.5rem;
+      }
+      .payment-panel {
+        margin-top: 1.5rem;
+        background: #fff;
+        border: 1px solid #d5d9df;
+        border-radius: 12px;
+        padding: 1.25rem;
+      }
+      .payment-panel h2 {
+        font-size: 1rem;
+        margin: 0 0 0.5rem;
+      }
+      .pay-link {
+        display: inline-block;
+        margin-top: 0.5rem;
+        padding: 0.6rem 1.1rem;
+        border-radius: 8px;
+        background: #0d7a4b;
+        color: #fff;
+        text-decoration: none;
+        font-weight: 600;
+      }
+      .pay-link:hover {
+        background: #0a633d;
       }
       .phones {
         display: flex;
@@ -73,6 +102,9 @@
     <h1 id="banner">
       RentUrRide Line demo. You are talking to an AI assistant. The cars are demo cars and payments use Paystack test mode.
     </h1>
+    <p class="sub-banner" id="area-hint">
+      Demo fleet areas in Accra: East Legon, Airport Residential, Osu, and Tema. Prices are in Ghana cedis.
+    </p>
     <div class="phones">
       <section class="phone" id="renter-panel">
         <h2>Renter phone</h2>
@@ -101,6 +133,15 @@
         <p class="note">When the assistant calls the car owner, this phone rings. Press 1 to say yes or 2 to say no.</p>
       </section>
     </div>
+    <section class="payment-panel" id="payment-panel">
+      <h2>Demo SMS / Payment link</h2>
+      <p class="status" id="payment-status">Waiting for owner confirmation.</p>
+      <a class="pay-link" id="payment-link" href="#" target="_blank" rel="noopener noreferrer" hidden>Open Paystack test checkout</a>
+      <p class="note">
+        SMS links deliver to Ghana (+233) numbers only. When the owner presses 1, the Paystack test checkout link also appears here so
+        international judges can test checkout directly.
+      </p>
+    </section>
     <script src="https://cdn.jsdelivr.net/npm/@twilio/voice-sdk@2.19.1/dist/twilio.min.js"></script>
     <script src="/demo.js"></script>
   </body>

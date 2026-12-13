@@ -8,6 +8,7 @@ import { BackendWaker } from './backend/wake.js';
 import type { Config } from './config.js';
 import { callbackGreeting, linkAnswer, validCallbackSignature } from './callbacks.js';
 import { Coordinator } from './coordinator.js';
+import { DemoLinkStore } from './demo-links.js';
 import { CallRateLimiter, TOO_MANY_CALLS } from './guards.js';
 import { FallbackProvider } from './llm/fallback.js';
 import { GeminiProvider } from './llm/gemini.js';
@@ -17,7 +18,15 @@ import { CallRegistry, handleRelaySocket, OWNER_FINISH_MS, type RelayDeps } from
 import { ownerGreeting, ownerKeyHandler, ownerTools } from './tools/owner.js';
 import { renterTools } from './tools/renter.js';
 import { ownerCallPlacer, renterCallbackPlacer } from './twilio/calls.js';
-import { demoConfigured, newPair, ownerTargetFor, PAIR_PATTERN, RENTER_CLIENT_PATTERN, voiceToken } from './twilio/token.js';
+import {
+  demoConfigured,
+  newPair,
+  ownerTargetFor,
+  PAIR_PATTERN,
+  pairFromOwnerTarget,
+  RENTER_CLIENT_PATTERN,
+  voiceToken,
+} from './twilio/token.js';
 import { HANGUP_TWIML, ownerTwiml, renterTwiml, sayAndHangupTwiml } from './twilio/twiml.js';
 import { isValidTwilioRequest } from './twilio/verify.js';
 
@@ -47,19 +56,35 @@ function logEvent(entry: Record<string, unknown>): void {
   console.log(JSON.stringify(entry));
 }
 
-function defaultCoordinator(cfg: Config): Coordinator {
+function recordDemoPaymentLink(
+  demoLinks: DemoLinkStore,
+  notice: { ownerTarget: string | undefined; car: string; paymentLink: string; expiresAt: string },
+): void {
+  const pair = pairFromOwnerTarget(notice.ownerTarget);
+  if (pair) {
+    demoLinks.record(pair, {
+      car: notice.car,
+      paymentLink: notice.paymentLink,
+      expiresAt: notice.expiresAt,
+    });
+  }
+}
+
+function defaultCoordinator(cfg: Config, demoLinks: DemoLinkStore): Coordinator {
   return new Coordinator({
     backend: BackendClient.fromConfig(cfg),
     placeCall: ownerCallPlacer(cfg),
     placeRenterCall: renterCallbackPlacer(cfg),
+    onPaymentLink: (notice) => recordDemoPaymentLink(demoLinks, notice),
     log: logEvent,
   });
 }
 
-function defaultDeps(cfg: Config, coordinator: Coordinator): RelayDeps {
+function defaultDeps(cfg: Config, coordinator: Coordinator, demoLinks: DemoLinkStore): RelayDeps {
   const renter = renterTools(BackendClient.fromConfig(cfg), {
     coordinator,
     targetFor: (session) => session.facts.ownerTarget ?? cfg.OWNER_TARGET_FOR_PHONE_CALLERS,
+    onPaymentLink: (notice) => recordDemoPaymentLink(demoLinks, notice),
   });
   const owner = ownerTools(coordinator);
   return {
@@ -90,6 +115,7 @@ export async function buildServer(
   cfg: Config,
   overrides: Partial<RelayDeps> & {
     coordinator?: Coordinator;
+    demoLinks?: DemoLinkStore;
     limiter?: CallRateLimiter;
     tokenLimiter?: CallRateLimiter;
     waker?: BackendWaker;
@@ -99,18 +125,20 @@ export async function buildServer(
   await app.register(formbody);
   await app.register(websocket);
   const {
-    coordinator = defaultCoordinator(cfg),
+    demoLinks = new DemoLinkStore(),
+    coordinator = defaultCoordinator(cfg, demoLinks),
     limiter = new CallRateLimiter(),
     tokenLimiter = new CallRateLimiter(TOKENS_PER_HOUR),
     waker,
     ...relayOverrides
   } = overrides;
   const registry = relayOverrides.registry ?? new CallRegistry();
-  const deps: RelayDeps = { ...defaultDeps(cfg, coordinator), ...relayOverrides, registry };
+  const deps: RelayDeps = { ...defaultDeps(cfg, coordinator, demoLinks), ...relayOverrides, registry };
   const pendingOwnerResolves = new Set<NodeJS.Timeout>();
   app.addHook('onClose', () => {
     for (const timer of pendingOwnerResolves) clearTimeout(timer);
     pendingOwnerResolves.clear();
+    demoLinks.clear();
   });
   const backendWaker = waker ?? BackendWaker.fromConfig(cfg, (entry) => deps.logEvent(entry));
   const demoHtml = readFileSync(new URL('demo.html', PUBLIC_DIR), 'utf8');
@@ -124,6 +152,15 @@ export async function buildServer(
   });
 
   app.get('/demo.js', async (_req, reply) => reply.type('text/javascript; charset=utf-8').send(demoScript));
+
+  app.get('/demo/payment-link', async (req, reply) => {
+    const pair = (req.query as Record<string, unknown>).pair;
+    if (typeof pair !== 'string' || !PAIR_PATTERN.test(pair)) {
+      return reply.code(400).send({ error: 'bad_pair' });
+    }
+    const found = demoLinks.get(pair);
+    return reply.header('cache-control', 'no-store').send(found ? { ready: true, ...found } : { ready: false });
+  });
 
   app.get('/token', async (req, reply) => {
     if (!demoConfigured(cfg)) return reply.code(503).send({ error: 'demo_not_configured' });

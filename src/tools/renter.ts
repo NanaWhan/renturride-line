@@ -8,9 +8,17 @@ import { spokenDateTime } from '../speech.js';
 
 export type RenterBackend = Pick<BackendClient, 'searchCars' | 'createHold' | 'paymentLink' | 'ownerLink' | 'bookingsByPhone'>;
 
+export interface PaymentLinkNotice {
+  ownerTarget: string | undefined;
+  car: string;
+  paymentLink: string;
+  expiresAt: string;
+}
+
 export interface RenterOwnerLink {
   coordinator: Pick<Coordinator, 'requestOwnerAnswer' | 'scheduleCallback'>;
   targetFor(session: CallSession): string;
+  onPaymentLink?(notice: PaymentLinkNotice): void;
 }
 
 export const LET_ME_CHECK = 'Let me check with the owner. Stay on the line, it takes about a minute. ';
@@ -191,7 +199,15 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
         if (!state.hold) return 'Not sent: there is no car on hold yet.';
         if (!state.ownerYes.has(state.hold.bookingId)) return 'Not sent: the owner has not confirmed the car yet.';
         const result = await backend.paymentLink(state.hold.bookingId);
-        if (result.ok) return 'Payment link sent by text message to the caller.';
+        if (result.ok) {
+          owner?.onPaymentLink?.({
+            ownerTarget: session.facts.ownerTarget,
+            car: state.hold.car,
+            paymentLink: result.value.paymentLink,
+            expiresAt: result.value.expiresAt,
+          });
+          return 'Payment link sent by text message to the caller.';
+        }
         if (result.code === 'owner_not_confirmed') return 'Not sent: the owner has not confirmed the car yet.';
         return `Error: ${result.message ?? `the payment link failed (${result.code}).`}`;
       },

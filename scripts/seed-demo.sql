@@ -34,7 +34,11 @@ FROM (VALUES
   ('dee0f1ee-0000-4000-8000-000000000103', 'Toyota',   'RAV4',    2021, 'Black',  'DEMO-103', 'automatic', 'petrol', 5, 900.00, 'Airport Residential'),
   ('dee0f1ee-0000-4000-8000-000000000104', 'Kia',      'Rio',     2018, 'Red',    'DEMO-104', 'manual',    'petrol', 5, 300.00, 'Tema'),
   ('dee0f1ee-0000-4000-8000-000000000105', 'Honda',    'Civic',   2019, 'Blue',   'DEMO-105', 'manual',    'petrol', 5, 380.00, 'Osu'),
-  ('dee0f1ee-0000-4000-8000-000000000106', 'Mitsubishi', 'L200',  2020, 'Grey',   'DEMO-106', 'manual',    'diesel', 5, 750.00, 'Tema')
+  ('dee0f1ee-0000-4000-8000-000000000106', 'Mitsubishi', 'L200',  2020, 'Grey',   'DEMO-106', 'manual',    'diesel', 5, 750.00, 'Tema'),
+  ('dee0f1ee-0000-4000-8000-000000000107', 'Honda',    'Civic',   2021, 'White',  'DEMO-107', 'automatic', 'petrol', 5, 480.00, 'East Legon'),
+  ('dee0f1ee-0000-4000-8000-000000000108', 'Toyota',   'Camry',   2021, 'Grey',   'DEMO-108', 'automatic', 'petrol', 5, 620.00, 'Airport Residential'),
+  ('dee0f1ee-0000-4000-8000-000000000109', 'Toyota',   'Land Cruiser Prado', 2022, 'Black', 'DEMO-109', 'automatic', 'diesel', 7, 1350.00, 'Airport Residential'),
+  ('dee0f1ee-0000-4000-8000-000000000110', 'Hyundai',  'Tucson',  2022, 'Blue',   'DEMO-110', 'automatic', 'petrol', 5, 780.00, 'Osu')
 ) AS v(id, make, model, year, color, plate, transmission, fuel, seats, rate, location)
 ON CONFLICT (id) DO NOTHING;
 
