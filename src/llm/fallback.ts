@@ -13,6 +13,9 @@ export type FallbackReason = 'rate_limited' | 'server_error' | 'timeout' | 'netw
 export interface FallbackOptions {
   firstEventTimeoutMs?: number;
   secondaryFirstEventTimeoutMs?: number;
+  pauseAfterFailures?: number;
+  pauseMs?: number;
+  now?: () => number;
   log?: (entry: Record<string, unknown>) => void;
 }
 
@@ -55,6 +58,7 @@ function isNetworkError(error: unknown): boolean {
 const CUT_OFF_NOTE =
   'Your last reply was cut off after the words above. Continue it from where it stopped, without repeating what you already said.';
 const MID_STREAM_REASONS = new Set<FallbackReason>(['rate_limited', 'server_error', 'network']);
+const STRUGGLING_REASONS = new Set<FallbackReason>(['timeout', 'rate_limited', 'server_error', 'network']);
 
 function statusInMessage(error: unknown): number | undefined {
   if (!(error instanceof Error)) return undefined;
@@ -76,7 +80,12 @@ export class FallbackProvider implements LlmProvider {
   readonly name: ProviderName;
   private readonly firstEventTimeoutMs: number;
   private readonly secondaryFirstEventTimeoutMs: number;
+  private readonly pauseAfterFailures: number;
+  private readonly pauseMs: number;
+  private readonly now: () => number;
   private readonly log: (entry: Record<string, unknown>) => void;
+  private failuresInARow = 0;
+  private pausedUntil = 0;
 
   constructor(
     private readonly primary: LlmProvider,
@@ -86,11 +95,18 @@ export class FallbackProvider implements LlmProvider {
     this.name = primary.name;
     this.firstEventTimeoutMs = options.firstEventTimeoutMs ?? 4000;
     this.secondaryFirstEventTimeoutMs = options.secondaryFirstEventTimeoutMs ?? 8000;
+    this.pauseAfterFailures = options.pauseAfterFailures ?? 2;
+    this.pauseMs = options.pauseMs ?? 300_000;
+    this.now = options.now ?? Date.now;
     this.log = options.log ?? ((entry) => console.log(JSON.stringify(entry)));
   }
 
   async *stream(messages: ChatMessage[], tools: ToolSpec[], signal: AbortSignal): AsyncIterable<StreamEvent> {
     signal.throwIfAborted();
+    if (this.now() < this.pausedUntil) {
+      yield* this.whilePaused(messages, tools, signal);
+      return;
+    }
     const controller = new AbortController();
     const forwardAbort = () => controller.abort(signal.reason);
     signal.addEventListener('abort', forwardAbort, { once: true });
@@ -105,11 +121,13 @@ export class FallbackProvider implements LlmProvider {
         const reason = fallbackReason(error);
         if (reason === null) throw error;
         this.log({ event: 'llm_fallback', from: this.primary.name, to: this.secondary.name, reason });
+        this.notePrimaryFailure(reason);
         yield { type: 'switched', to: this.secondary.name };
         yield* this.fromSecondary(messages, tools, signal, reason);
         return;
       }
 
+      this.failuresInARow = 0;
       if (first.done) return;
       let said = '';
       let event: StreamEvent = first.value;
@@ -136,6 +154,35 @@ export class FallbackProvider implements LlmProvider {
     } finally {
       signal.removeEventListener('abort', forwardAbort);
     }
+  }
+
+  private async *whilePaused(messages: ChatMessage[], tools: ToolSpec[], signal: AbortSignal): AsyncIterable<StreamEvent> {
+    yield { type: 'switched', to: this.secondary.name };
+    let started = false;
+    try {
+      for await (const event of this.fromSecondary(messages, tools, signal, 'timeout')) {
+        started = true;
+        yield event;
+      }
+      return;
+    } catch (error) {
+      signal.throwIfAborted();
+      const reason = error instanceof BackupTimeoutError ? 'timeout' : fallbackReason(error);
+      if (started || reason === null || !STRUGGLING_REASONS.has(reason)) throw error;
+      this.log({ event: 'llm_fallback', from: this.secondary.name, to: this.primary.name, reason, paused: true });
+    }
+    this.pausedUntil = 0;
+    yield { type: 'switched', to: this.primary.name };
+    yield* this.primary.stream(messages, tools, signal);
+  }
+
+  private notePrimaryFailure(reason: FallbackReason): void {
+    if (!STRUGGLING_REASONS.has(reason)) return;
+    this.failuresInARow++;
+    if (this.failuresInARow < this.pauseAfterFailures) return;
+    this.failuresInARow = 0;
+    this.pausedUntil = this.now() + this.pauseMs;
+    this.log({ event: 'llm_primary_paused', provider: this.primary.name, ms: this.pauseMs, reason });
   }
 
   private async firstEvent(

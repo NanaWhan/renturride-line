@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BackupTimeoutError, FallbackProvider } from '../../src/llm/fallback.js';
 import { QuotaExhaustedError } from '../../src/llm/types.js';
-import { ScriptedProvider, collect, collectUntilError, done, httpError, type Step } from './fakes.js';
+import { ScriptedProvider, SequenceProvider, collect, collectUntilError, done, httpError, type Step } from './fakes.js';
 
 function setup(
   primarySteps: Step[],
@@ -213,6 +213,136 @@ describe('FallbackProvider', () => {
       const { provider, secondary } = setup([{ type: 'throw', error: Object.assign(new Error('aborted'), { name: 'AbortError' }) }]);
       await collectUntilError(run(provider));
       expect(secondary.calls).toBe(0);
+    });
+  });
+
+  describe('pausing a struggling primary', () => {
+    const ok: Step[] = [{ type: 'text', delta: 'from groq' }, done];
+    const slow: Step[] = [{ type: 'wait', ms: 300 }, ...ok];
+    const unavailable: Step[] = [{ type: 'throw', error: httpError(503) }];
+    const badOutput: Step[] = [{ type: 'throw', error: new Error('unparseable reply') }];
+
+    function paused(perCall: Step[][], secondaryPerCall: Step[][] = [[{ type: 'text', delta: 'from gemini' }, done]], start = 1_000_000) {
+      let clock = start;
+      const primary = new SequenceProvider('groq', perCall);
+      const secondary = new SequenceProvider('gemini', secondaryPerCall);
+      const logs: unknown[] = [];
+      const provider = new FallbackProvider(primary, secondary, {
+        firstEventTimeoutMs: 40,
+        now: () => clock,
+        log: (entry) => logs.push(entry),
+      });
+      const advance = (ms: number) => {
+        clock += ms;
+      };
+      return { primary, secondary, logs, provider, advance };
+    }
+
+    const texts = (events: { type: string; delta?: string }[]) => events.map((e) => (e.type === 'text' ? e.delta : e.type));
+
+    it('goesStraightToTheSecondaryAfterTwoFailuresInARow', async () => {
+      const { provider, primary, secondary, logs } = paused([slow, unavailable, ok]);
+      await collect(run(provider));
+      await collect(run(provider));
+      const third = await collect(run(provider));
+      expect(primary.calls).toBe(2);
+      expect(secondary.calls).toBe(3);
+      expect(texts(third)).toEqual(['switched', 'from gemini', 'done']);
+      expect(logs).toContainEqual({ event: 'llm_primary_paused', provider: 'groq', ms: 300_000, reason: 'server_error' });
+    });
+
+    it('logsThePauseOnceNotOnEveryTurn', async () => {
+      const { provider, logs } = paused([unavailable]);
+      for (let i = 0; i < 4; i++) await collect(run(provider));
+      expect(logs.filter((l) => (l as { event: string }).event === 'llm_primary_paused')).toHaveLength(1);
+    });
+
+    it('keepsUsingThePrimaryAfterASingleFailure', async () => {
+      const { provider, primary } = paused([unavailable, ok, ok]);
+      await collect(run(provider));
+      const second = await collect(run(provider));
+      expect(primary.calls).toBe(2);
+      expect(texts(second)).toEqual(['from groq', 'done']);
+    });
+
+    it('resetsTheCountWhenThePrimaryAnswers', async () => {
+      const { provider, primary } = paused([unavailable, ok, unavailable, ok]);
+      for (let i = 0; i < 4; i++) await collect(run(provider));
+      expect(primary.calls).toBe(4);
+    });
+
+    it('doesNotCountBadOutputAsStruggling', async () => {
+      const { provider, primary } = paused([badOutput, badOutput, ok]);
+      for (let i = 0; i < 3; i++) await collect(run(provider));
+      expect(primary.calls).toBe(3);
+    });
+
+    it('triesThePrimaryAgainAfterFiveMinutes', async () => {
+      const { provider, primary, advance } = paused([unavailable, unavailable, ok]);
+      await collect(run(provider));
+      await collect(run(provider));
+      advance(299_999);
+      await collect(run(provider));
+      expect(primary.calls).toBe(2);
+      advance(1);
+      const back = await collect(run(provider));
+      expect(primary.calls).toBe(3);
+      expect(texts(back)).toEqual(['from groq', 'done']);
+    });
+
+    it('triesThePrimaryWhenTheSecondaryIsRateLimitedDuringThePause', async () => {
+      const fromGemini: Step[] = [{ type: 'text', delta: 'from gemini' }, done];
+      const { provider, primary, logs } = paused(
+        [unavailable, unavailable, ok],
+        [fromGemini, fromGemini, [{ type: 'throw', error: httpError(429) }]],
+      );
+      await collect(run(provider));
+      await collect(run(provider));
+      const third = await collectUntilError(run(provider));
+      expect(third.error).toBeUndefined();
+      expect(texts(third.events)).toEqual(['switched', 'switched', 'from groq', 'done']);
+      expect(primary.calls).toBe(3);
+      expect(logs).toContainEqual({ event: 'llm_fallback', from: 'gemini', to: 'groq', reason: 'rate_limited', paused: true });
+    });
+
+    it('endsThePauseWhenTheSecondaryFailsDuringIt', async () => {
+      const fromGemini: Step[] = [{ type: 'text', delta: 'from gemini' }, done];
+      const { provider, primary } = paused(
+        [unavailable, unavailable, ok],
+        [fromGemini, fromGemini, [{ type: 'throw', error: httpError(503) }], fromGemini],
+      );
+      for (let i = 0; i < 4; i++) await collect(run(provider));
+      expect(primary.calls).toBe(4);
+    });
+
+    it('doesNotRetryThePrimaryWhenTheSecondaryFailsAfterItStartedTalking', async () => {
+      const fromGemini: Step[] = [{ type: 'text', delta: 'from gemini' }, done];
+      const { provider, primary } = paused(
+        [unavailable, unavailable, ok],
+        [
+          fromGemini,
+          fromGemini,
+          [
+            { type: 'text', delta: 'half' },
+            { type: 'throw', error: httpError(503) },
+          ],
+        ],
+      );
+      await collect(run(provider));
+      await collect(run(provider));
+      const third = await collectUntilError(run(provider));
+      expect(third.error).toBeDefined();
+      expect(primary.calls).toBe(2);
+    });
+
+    it('pausesAgainOnlyAfterTwoMoreFailures', async () => {
+      const { provider, primary, advance } = paused([unavailable, unavailable, unavailable, ok]);
+      await collect(run(provider));
+      await collect(run(provider));
+      advance(300_000);
+      await collect(run(provider));
+      await collect(run(provider));
+      expect(primary.calls).toBe(4);
     });
   });
 

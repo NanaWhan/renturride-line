@@ -64,3 +64,17 @@ export async function collectUntilError(iterable: AsyncIterable<StreamEvent>): P
 }
 
 export const done: StreamEvent = { type: 'done', usage: { inputTokens: 1, outputTokens: 1 } };
+
+export class SequenceProvider implements LlmProvider {
+  calls = 0;
+  constructor(
+    readonly name: 'groq' | 'gemini',
+    private readonly perCall: Step[][],
+  ) {}
+
+  async *stream(messages: ChatMessage[], tools: ToolSpec[], signal: AbortSignal): AsyncIterable<StreamEvent> {
+    const steps = this.perCall[Math.min(this.calls, this.perCall.length - 1)] ?? [];
+    this.calls++;
+    yield* new ScriptedProvider(this.name, steps).stream(messages, tools, signal);
+  }
+}
