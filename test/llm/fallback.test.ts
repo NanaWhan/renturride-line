@@ -60,15 +60,93 @@ describe('FallbackProvider', () => {
     expect(logs).toEqual([]);
   });
 
-  it('doesNotSwitchAfterTextStarted', async () => {
-    const { provider, secondary } = setup([
-      { type: 'text', delta: 'Hel' },
-      { type: 'throw', error: httpError(500) },
+  describe('when the primary fails after it started talking', () => {
+    const geminiUnavailable = () =>
+      new Error('got status: UNAVAILABLE. {"error":{"code":503,"message":"This model is currently experiencing high demand"}}');
+
+    it('continuesOnTheSecondaryAfterAMidStreamServerError', async () => {
+      const { provider, secondary, logs } = setup([
+        { type: 'text', delta: 'Hel' },
+        { type: 'throw', error: httpError(500) },
+      ]);
+      const events = await collect(run(provider));
+      expect(events).toEqual([
+        { type: 'text', delta: 'Hel' },
+        { type: 'switched', to: 'gemini' },
+        { type: 'text', delta: 'from gemini' },
+        done,
+      ]);
+      expect(secondary.calls).toBe(1);
+      expect(logs).toEqual([{ event: 'llm_fallback', from: 'groq', to: 'gemini', reason: 'server_error', midStream: true }]);
+    });
+
+    it('tellsTheSecondaryWhatWasAlreadySaid', async () => {
+      const { provider, secondary } = setup([
+        { type: 'text', delta: 'The Corolla is ' },
+        { type: 'text', delta: 'free' },
+        { type: 'throw', error: httpError(503) },
+      ]);
+      await collect(run(provider));
+      const sent = secondary.lastMessages ?? [];
+      expect(sent.slice(0, 1)).toEqual([{ role: 'user', content: 'hi' }]);
+      expect(sent[1]).toEqual({ role: 'assistant', content: 'The Corolla is free' });
+      expect(sent[2]).toMatchObject({ role: 'user' });
+      expect((sent[2] as { content: string }).content).toMatch(/cut off/i);
+      expect(sent).toHaveLength(3);
+    });
+
+    it('fallsBackOnGeminisUnavailableErrorWithNoNumericStatus', async () => {
+      const { provider, logs } = setup([
+        { type: 'text', delta: 'Hel' },
+        { type: 'throw', error: geminiUnavailable() },
+      ]);
+      const events = await collect(run(provider));
+      expect(events.at(-2)).toEqual({ type: 'text', delta: 'from gemini' });
+      expect(logs).toEqual([{ event: 'llm_fallback', from: 'groq', to: 'gemini', reason: 'server_error', midStream: true }]);
+    });
+
+    it('stillThrowsOnAMidStreamBadRequest', async () => {
+      const { provider, secondary } = setup([
+        { type: 'text', delta: 'Hel' },
+        { type: 'throw', error: httpError(400) },
+      ]);
+      const { events, error } = await collectUntilError(run(provider));
+      expect(events).toEqual([{ type: 'text', delta: 'Hel' }]);
+      expect(error).toMatchObject({ status: 400 });
+      expect(secondary.calls).toBe(0);
+    });
+
+    it('stillThrowsOnAMidStreamBadOutput', async () => {
+      const { provider, secondary } = setup([
+        { type: 'text', delta: 'Hel' },
+        { type: 'throw', error: new Error('Gemini returned a function call with no name') },
+      ]);
+      const { error } = await collectUntilError(run(provider));
+      expect(error).toBeInstanceOf(Error);
+      expect(secondary.calls).toBe(0);
+    });
+
+    it('doesNotFallBackWhenTheCallerAbortsMidStream', async () => {
+      const controller = new AbortController();
+      const abortError = new DOMException('caller spoke', 'AbortError');
+      const { provider, secondary } = setup([
+        { type: 'text', delta: 'Hel' },
+        { type: 'throw', error: abortError },
+      ]);
+      const iterator = provider.stream([{ role: 'user', content: 'hi' }], [], controller.signal)[Symbol.asyncIterator]();
+      await iterator.next();
+      controller.abort(abortError);
+      await expect(iterator.next()).rejects.toBeDefined();
+      expect(secondary.calls).toBe(0);
+    });
+  });
+
+  it('labelsGeminisUnavailableErrorAsAServerErrorBeforeTheFirstEvent', async () => {
+    const { provider, logs } = setup([
+      { type: 'throw', error: new Error('got status: UNAVAILABLE. {"error":{"code":503,"message":"busy"}}') },
     ]);
-    const { events, error } = await collectUntilError(run(provider));
-    expect(events).toEqual([{ type: 'text', delta: 'Hel' }]);
-    expect(error).toMatchObject({ status: 500 });
-    expect(secondary.calls).toBe(0);
+    await collect(run(provider));
+    expect(logs).toEqual([{ event: 'llm_fallback', from: 'groq', to: 'gemini', reason: 'server_error' }]);
   });
 
   it('doesNotFallBackOnBadRequest', async () => {

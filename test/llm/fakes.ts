@@ -26,14 +26,16 @@ export class ReplayProvider implements LlmProvider {
 export class ScriptedProvider implements LlmProvider {
   calls = 0;
   lastSignal: AbortSignal | undefined;
+  lastMessages: ChatMessage[] | undefined;
   constructor(
     readonly name: 'groq' | 'gemini',
     private readonly steps: Step[],
   ) {}
 
-  async *stream(_messages: ChatMessage[], _tools: ToolSpec[], signal: AbortSignal): AsyncIterable<StreamEvent> {
+  async *stream(messages: ChatMessage[], _tools: ToolSpec[], signal: AbortSignal): AsyncIterable<StreamEvent> {
     this.calls++;
     this.lastSignal = signal;
+    this.lastMessages = messages;
     for (const step of this.steps) {
       if (step.type === 'throw') throw step.error;
       if (step.type === 'wait') {

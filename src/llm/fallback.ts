@@ -52,9 +52,19 @@ function isNetworkError(error: unknown): boolean {
   return error.cause !== undefined && error.cause !== error && isNetworkError(error.cause);
 }
 
+const CUT_OFF_NOTE =
+  'Your last reply was cut off after the words above. Continue it from where it stopped, without repeating what you already said.';
+const MID_STREAM_REASONS = new Set<FallbackReason>(['rate_limited', 'server_error', 'network']);
+
+function statusInMessage(error: unknown): number | undefined {
+  if (!(error instanceof Error)) return undefined;
+  const match = /"code"\s*:\s*(\d{3})/.exec(error.message);
+  return match ? Number(match[1]) : undefined;
+}
+
 export function fallbackReason(error: unknown): FallbackReason | null {
   if (error instanceof FirstEventTimeoutError) return 'timeout';
-  const status = httpStatusOf(error);
+  const status = httpStatusOf(error) ?? statusInMessage(error);
   if (status === 429) return 'rate_limited';
   if (status === 400 && errorCodeOf(error) === 'tool_use_failed') return 'bad_tool_call';
   if (status !== undefined) return status >= 500 ? 'server_error' : null;
@@ -101,11 +111,27 @@ export class FallbackProvider implements LlmProvider {
       }
 
       if (first.done) return;
-      yield first.value;
+      let said = '';
+      let event: StreamEvent = first.value;
       for (;;) {
-        const next = await iterator.next();
+        if (event.type === 'text') said += event.delta;
+        yield event;
+        let next: IteratorResult<StreamEvent>;
+        try {
+          next = await iterator.next();
+        } catch (error) {
+          signal.throwIfAborted();
+          const reason = fallbackReason(error);
+          if (reason === null || !MID_STREAM_REASONS.has(reason)) throw error;
+          this.log({ event: 'llm_fallback', from: this.primary.name, to: this.secondary.name, reason, midStream: true });
+          yield { type: 'switched', to: this.secondary.name };
+          const resumed: ChatMessage[] =
+            said === '' ? messages : [...messages, { role: 'assistant', content: said }, { role: 'user', content: CUT_OFF_NOTE }];
+          yield* this.fromSecondary(resumed, tools, signal, reason);
+          return;
+        }
         if (next.done) return;
-        yield next.value;
+        event = next.value;
       }
     } finally {
       signal.removeEventListener('abort', forwardAbort);
