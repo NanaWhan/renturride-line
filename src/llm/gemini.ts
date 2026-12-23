@@ -6,30 +6,27 @@ export interface GenAiClient {
   models: { generateContentStream(params: GenerateContentParameters): Promise<AsyncIterable<GenerateContentResponse>> };
 }
 
+const SKIP_SIGNATURE = 'skip_thought_signature_validator';
+
 export function toGeminiContents(messages: ChatMessage[]): { system: string | undefined; contents: Content[] } {
   const system: string[] = [];
   const contents: Content[] = [];
-  const foreignCalls = new Set<string>();
   for (const m of messages) {
     if (m.role === 'system') {
       system.push(m.content);
-    } else if (m.role === 'tool' && foreignCalls.has(m.toolCallId)) {
-      contents.push({ role: 'user', parts: [{ text: `(${m.name} returned: ${m.content})` }] });
     } else if (m.role === 'tool') {
       const part = { functionResponse: { id: m.toolCallId, name: m.name, response: { result: m.content } } };
       const previous = contents.at(-1);
       if (previous?.role === 'user' && previous.parts?.every((p) => p.functionResponse)) previous.parts.push(part);
       else contents.push({ role: 'user', parts: [part] });
-    } else if ('toolCalls' in m && !m.toolCalls.some((c) => c.signature)) {
-      for (const c of m.toolCalls) foreignCalls.add(c.id);
-      const text = m.toolCalls.map((c) => `(I called ${c.name} with ${JSON.stringify(c.args)}.)`).join(' ');
-      contents.push({ role: 'model', parts: [{ text }] });
     } else if ('toolCalls' in m) {
+      const fromAnotherModel = !m.toolCalls.some((c) => c.signature);
       contents.push({
         role: 'model',
-        parts: m.toolCalls.map((c) => ({
+        parts: m.toolCalls.map((c, i) => ({
           functionCall: { id: c.id, name: c.name, args: c.args },
           ...(c.signature ? { thoughtSignature: c.signature } : {}),
+          ...(fromAnotherModel && i === 0 ? { thoughtSignature: SKIP_SIGNATURE } : {}),
         })),
       });
     } else {

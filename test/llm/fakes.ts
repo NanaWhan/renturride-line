@@ -1,4 +1,4 @@
-import type { ChatMessage, LlmProvider, StreamEvent, ToolSpec } from '../../src/llm/types.js';
+import type { ChatMessage, LlmProvider, ProviderName, StreamEvent, ToolSpec } from '../../src/llm/types.js';
 
 export type Step = StreamEvent | { type: 'throw'; error: unknown } | { type: 'wait'; ms: number };
 
@@ -28,7 +28,7 @@ export class ScriptedProvider implements LlmProvider {
   lastSignal: AbortSignal | undefined;
   lastMessages: ChatMessage[] | undefined;
   constructor(
-    readonly name: 'groq' | 'gemini',
+    readonly name: ProviderName,
     private readonly steps: Step[],
   ) {}
 
@@ -68,7 +68,7 @@ export const done: StreamEvent = { type: 'done', usage: { inputTokens: 1, output
 export class SequenceProvider implements LlmProvider {
   calls = 0;
   constructor(
-    readonly name: 'groq' | 'gemini',
+    readonly name: ProviderName,
     private readonly perCall: Step[][],
   ) {}
 

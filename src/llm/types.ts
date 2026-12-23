@@ -22,7 +22,7 @@ export type StreamEvent =
   | { type: 'done'; usage: { inputTokens: number; outputTokens: number } }
   | { type: 'switched'; to: ProviderName };
 
-export type ProviderName = 'groq' | 'gemini';
+export type ProviderName = 'groq' | 'gemini' | 'openrouter';
 
 export interface LlmProvider {
   readonly name: ProviderName;

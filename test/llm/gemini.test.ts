@@ -128,7 +128,7 @@ describe('GeminiProvider', () => {
     ]);
   });
 
-  it('turnsToolCallsMadeByAnotherModelIntoPlainText', async () => {
+  it('sendsToolCallsMadeByAnotherModelAsRealCallsWithTheSkipMarker', async () => {
     const { client, requests } = fakeClient([]);
     const messages: ChatMessage[] = [
       { role: 'user', content: 'Car in Osu' },
@@ -139,8 +139,19 @@ describe('GeminiProvider', () => {
     await collect(new GeminiProvider(client, 'm').stream(messages, [searchTool], new AbortController().signal));
     expect((requests[0] as { contents: unknown[] }).contents).toEqual([
       { role: 'user', parts: [{ text: 'Car in Osu' }] },
-      { role: 'model', parts: [{ text: '(I called search_cars with {"area":"Osu"}.)' }] },
-      { role: 'user', parts: [{ text: '(search_cars returned: [{"name":"Honda Civic"}])' }] },
+      {
+        role: 'model',
+        parts: [
+          {
+            functionCall: { id: 'call_groq', name: 'search_cars', args: { area: 'Osu' } },
+            thoughtSignature: 'skip_thought_signature_validator',
+          },
+        ],
+      },
+      {
+        role: 'user',
+        parts: [{ functionResponse: { id: 'call_groq', name: 'search_cars', response: { result: '[{"name":"Honda Civic"}]' } } }],
+      },
       { role: 'user', parts: [{ text: 'Hold the Civic' }] },
     ]);
   });

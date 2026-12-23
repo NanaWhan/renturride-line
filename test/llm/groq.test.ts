@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { GROQ_BASE_URL, GroqProvider, type ChatCompletionsClient } from '../../src/llm/groq.js';
+import { GROQ_BASE_URL, GroqProvider } from '../../src/llm/groq.js';
+import type { ChatCompletionsClient } from '../../src/llm/openai-chat.js';
 import type { ChatMessage, ToolSpec } from '../../src/llm/types.js';
 import { collect, collectUntilError } from './fakes.js';
 

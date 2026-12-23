@@ -18,6 +18,11 @@ const schema = z.object({
   GROQ_MODEL: z.string().min(1).default('openai/gpt-oss-120b'),
   GEMINI_API_KEY: required,
   GEMINI_MODEL: required,
+  OPENROUTER_API_KEY: z.string().trim().optional(),
+  OPENROUTER_MODEL: z
+    .string()
+    .default('')
+    .transform((model) => model || 'anthropic/claude-haiku-5.5'),
   BACKEND_BASE_URL: z.url(),
   VOICE_SERVICE_TOKEN: required,
   VOICE_CALLBACK_SECRET: required,
@@ -37,6 +42,8 @@ const chatSchema = schema.pick({
   GROQ_MODEL: true,
   GEMINI_API_KEY: true,
   GEMINI_MODEL: true,
+  OPENROUTER_API_KEY: true,
+  OPENROUTER_MODEL: true,
   BACKEND_BASE_URL: true,
   VOICE_SERVICE_TOKEN: true,
 });

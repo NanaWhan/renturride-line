@@ -182,7 +182,7 @@ describe('FallbackProvider', () => {
     });
 
     it('doesNotFallBackOnAToolUseFailedCodeWithAnotherStatus', async () => {
-      const error = Object.assign(new Error('401'), { status: 401, error: { code: 'tool_use_failed' } });
+      const error = Object.assign(new Error('404'), { status: 404, error: { code: 'tool_use_failed' } });
       const { provider, secondary } = setup([{ type: 'throw', error }]);
       await collectUntilError(run(provider));
       expect(secondary.calls).toBe(0);
@@ -240,7 +240,7 @@ describe('FallbackProvider', () => {
 
     const texts = (events: { type: string; delta?: string }[]) => events.map((e) => (e.type === 'text' ? e.delta : e.type));
 
-    it('goesStraightToTheSecondaryAfterTwoFailuresInARow', async () => {
+    it('goesStraightToTheSecondaryAfterTwoFailures', async () => {
       const { provider, primary, secondary, logs } = paused([slow, unavailable, ok]);
       await collect(run(provider));
       await collect(run(provider));
@@ -265,10 +265,36 @@ describe('FallbackProvider', () => {
       expect(texts(second)).toEqual(['from groq', 'done']);
     });
 
-    it('resetsTheCountWhenThePrimaryAnswers', async () => {
-      const { provider, primary } = paused([unavailable, ok, unavailable, ok]);
-      for (let i = 0; i < 4; i++) await collect(run(provider));
-      expect(primary.calls).toBe(4);
+    it('pausesWhenThePrimaryAnswersBetweenTwoFailures', async () => {
+      const { provider, primary, logs, advance } = paused([slow, ok, slow, ok]);
+      await collect(run(provider));
+      advance(15_000);
+      await collect(run(provider));
+      advance(13_000);
+      await collect(run(provider));
+      const fourth = await collect(run(provider));
+      expect(primary.calls).toBe(3);
+      expect(texts(fourth)).toEqual(['switched', 'from gemini', 'done']);
+      expect(logs).toContainEqual({ event: 'llm_primary_paused', provider: 'groq', ms: 300_000, reason: 'timeout' });
+    });
+
+    it('pausesWhenTheSecondFailureComesJustInsideTwoMinutes', async () => {
+      const { provider, primary, advance } = paused([unavailable, unavailable, ok]);
+      await collect(run(provider));
+      advance(119_999);
+      await collect(run(provider));
+      await collect(run(provider));
+      expect(primary.calls).toBe(2);
+    });
+
+    it('doesNotPauseWhenTheFailuresAreTwoMinutesApart', async () => {
+      const { provider, primary, logs, advance } = paused([unavailable, unavailable, ok]);
+      await collect(run(provider));
+      advance(120_000);
+      await collect(run(provider));
+      await collect(run(provider));
+      expect(primary.calls).toBe(3);
+      expect(logs.some((l) => (l as { event: string }).event === 'llm_primary_paused')).toBe(false);
     });
 
     it('doesNotCountBadOutputAsStruggling', async () => {
@@ -369,6 +395,257 @@ describe('FallbackProvider', () => {
     expect(secondary.calls).toBe(0);
   });
 
+  describe('racing a slow primary against the backup', () => {
+    afterEach(() => vi.useRealTimers());
+
+    const texts = (events: { type: string; delta?: string }[]) => events.map((e) => (e.type === 'text' ? e.delta : e.type));
+    const after = (ms: number, delta: string): Step[] => [{ type: 'wait', ms }, { type: 'text', delta }, done];
+
+    async function race(primarySteps: Step[], secondarySteps: Step[], ms = 20_000) {
+      vi.useFakeTimers();
+      const primary = new ScriptedProvider('gemini', primarySteps);
+      const secondary = new ScriptedProvider('groq', secondarySteps);
+      const logs: Record<string, unknown>[] = [];
+      const provider = new FallbackProvider(primary, secondary, { log: (entry) => logs.push(entry) });
+      const result = collectUntilError(run(provider));
+      await vi.advanceTimersByTimeAsync(ms);
+      return { primary, secondary, logs, ...(await result) };
+    }
+
+    it('startsTheBackupAfterTwoSecondsByDefault', async () => {
+      vi.useFakeTimers();
+      const secondary = new ScriptedProvider('groq', after(0, 'from groq'));
+      const provider = new FallbackProvider(new ScriptedProvider('gemini', after(9000, 'late')), secondary, { log: () => undefined });
+      const result = collectUntilError(run(provider));
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(secondary.calls).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(secondary.calls).toBe(1);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(texts((await result).events)).toEqual(['switched', 'from groq', 'done']);
+    });
+
+    it('keepsThePrimaryWhenItAnswersBeforeTheBackup', async () => {
+      const r = await race(after(2500, 'from gemini'), after(3000, 'from groq'));
+      expect(texts(r.events)).toEqual(['from gemini', 'done']);
+      expect(r.secondary.lastSignal?.aborted).toBe(true);
+      expect(r.logs).toEqual([]);
+    });
+
+    it('stopsThePrimaryWhenTheBackupAnswersFirst', async () => {
+      const r = await race(after(9000, 'from gemini'), after(500, 'from groq'));
+      expect(texts(r.events)).toEqual(['switched', 'from groq', 'done']);
+      expect(r.primary.lastSignal?.aborted).toBe(true);
+      expect(r.logs).toEqual([{ event: 'llm_fallback', from: 'gemini', to: 'groq', reason: 'timeout' }]);
+    });
+
+    it('waitsForTheSlowPrimaryWhenTheBackupIsRateLimited', async () => {
+      const r = await race(after(6000, 'from gemini'), [{ type: 'throw', error: httpError(429) }]);
+      expect(r.error).toBeUndefined();
+      expect(texts(r.events)).toEqual(['from gemini', 'done']);
+      expect(r.logs).toEqual([{ event: 'llm_backup_failed', provider: 'groq', reason: 'rate_limited' }]);
+    });
+
+    it('waitsForTheBackupWhenTheSlowPrimaryFails', async () => {
+      const r = await race(
+        [
+          { type: 'wait', ms: 3000 },
+          { type: 'throw', error: httpError(503) },
+        ],
+        after(4000, 'from groq'),
+      );
+      expect(texts(r.events)).toEqual(['switched', 'from groq', 'done']);
+      expect(r.logs).toEqual([{ event: 'llm_fallback', from: 'gemini', to: 'groq', reason: 'server_error' }]);
+    });
+
+    it('throwsTheBadRequestOfASlowPrimaryAndStopsTheBackup', async () => {
+      const r = await race(
+        [
+          { type: 'wait', ms: 3000 },
+          { type: 'throw', error: httpError(400) },
+        ],
+        after(4000, 'from groq'),
+      );
+      expect(r.error).toMatchObject({ status: 400 });
+      expect(r.secondary.lastSignal?.aborted).toBe(true);
+    });
+
+    it('throwsQuotaExhaustedWhenBothAreRateLimitedInTheRace', async () => {
+      const r = await race(
+        [
+          { type: 'wait', ms: 3000 },
+          { type: 'throw', error: httpError(429) },
+        ],
+        [{ type: 'throw', error: httpError(429) }],
+      );
+      expect(r.error).toBeInstanceOf(QuotaExhaustedError);
+    });
+
+    it('givesUpWhenNeitherAnswersWithinTenSeconds', async () => {
+      const r = await race(after(60_000, 'x'), after(60_000, 'y'), 10_000);
+      expect(r.error).toBeInstanceOf(BackupTimeoutError);
+      expect(r.primary.lastSignal?.aborted).toBe(true);
+      expect(r.secondary.lastSignal?.aborted).toBe(true);
+    });
+
+    it('givesUpAtTenSecondsWhenTheBackupFailedAndThePrimaryHangs', async () => {
+      const r = await race(after(60_000, 'x'), [{ type: 'throw', error: httpError(429) }], 10_000);
+      expect(r.error).toBeInstanceOf(BackupTimeoutError);
+    });
+
+    it('stopsBothWhenTheCallerInterruptsTheRace', async () => {
+      vi.useFakeTimers();
+      const primary = new ScriptedProvider('gemini', after(60_000, 'x'));
+      const secondary = new ScriptedProvider('groq', after(60_000, 'y'));
+      const provider = new FallbackProvider(primary, secondary, { log: () => undefined });
+      const controller = new AbortController();
+      const result = collectUntilError(provider.stream([{ role: 'user', content: 'hi' }], [], controller.signal));
+      await vi.advanceTimersByTimeAsync(3000);
+      controller.abort();
+      const { events, error } = await result;
+      expect(events).toEqual([]);
+      expect(error).toBeDefined();
+      expect(primary.lastSignal?.aborted).toBe(true);
+      expect(secondary.lastSignal?.aborted).toBe(true);
+    });
+
+    const stalls = (ms: number, start = 'The Corolla'): Step[] => [
+      { type: 'text', delta: start },
+      { type: 'wait', ms },
+      { type: 'text', delta: ' is free.' },
+      done,
+    ];
+
+    it('continuesOnTheBackupWhenThePrimaryStallsMidSentence', async () => {
+      const r = await race(stalls(9000), after(300, ' is free'));
+      expect(texts(r.events)).toEqual(['The Corolla', 'switched', ' is free', 'done']);
+      expect(r.secondary.lastMessages?.[1]).toEqual({ role: 'assistant', content: 'The Corolla' });
+      expect(r.primary.lastSignal?.aborted).toBe(true);
+      expect(r.logs).toEqual([{ event: 'llm_fallback', from: 'gemini', to: 'groq', reason: 'timeout', midStream: true }]);
+    });
+
+    it('keepsAStalledPrimaryWhenItResumesBeforeTheBackupSpeaks', async () => {
+      const r = await race(stalls(2500), after(3000, 'from groq'));
+      expect(texts(r.events)).toEqual(['The Corolla', ' is free.', 'done']);
+      expect(r.secondary.lastSignal?.aborted).toBe(true);
+    });
+
+    it('waitsForAStalledPrimaryWhenTheBackupIsRateLimited', async () => {
+      const r = await race(stalls(5000), [{ type: 'throw', error: httpError(429) }]);
+      expect(r.error).toBeUndefined();
+      expect(texts(r.events)).toEqual(['The Corolla', ' is free.', 'done']);
+    });
+
+    it('doesNotCallTheBackupWhenThePauseComesAfterAFullSentence', async () => {
+      const r = await race(stalls(4000, 'It is free.'), after(0, 'from groq'));
+      expect(r.secondary.calls).toBe(0);
+      expect(texts(r.events)).toEqual(['It is free.', ' is free.', 'done']);
+    });
+
+    it('doesNotRepeatThePriceWhenTheBackupFailsAfterStartingIt', async () => {
+      const r = await race(stalls(9000, 'The rate is '), [
+        { type: 'text', delta: '450' },
+        { type: 'throw', error: httpError(502) },
+      ]);
+      expect(texts(r.events)).toEqual(['The rate is ', 'switched', '450']);
+      expect(r.error).toMatchObject({ status: 502 });
+      expect(r.secondary.calls).toBe(1);
+    });
+
+    it('waitsForTheSlowPrimaryWhenTheBackupAnswersWithNothing', async () => {
+      const r = await race(after(2500, 'Real answer.'), [done]);
+      expect(r.error).toBeUndefined();
+      expect(texts(r.events)).toEqual(['Real answer.', 'done']);
+    });
+
+    it('asksTheBackupWhenThePrimaryAnswersWithNothing', async () => {
+      const r = await race([{ type: 'text', delta: ' ' }, done], after(0, 'from groq'));
+      expect(texts(r.events)).toEqual(['switched', 'from groq', 'done']);
+    });
+
+    it('failsInsteadOfStayingSilentWhenBothAnswerWithNothing', async () => {
+      const r = await race([done], [done]);
+      expect(String(r.error)).toContain('groq answered with nothing');
+    });
+
+    it.each(['primary', 'backup'])('stopsTheLosingModelAtOnceNotWhenTheReplyEnds: %s wins', async (winner) => {
+      vi.useFakeTimers();
+      const slowEnd: Step[] = [{ type: 'text', delta: 'Winner.' }, { type: 'wait', ms: 3000 }, done];
+      const primary = new ScriptedProvider('gemini', [{ type: 'wait', ms: winner === 'primary' ? 2500 : 9000 }, ...slowEnd]);
+      const secondary = new ScriptedProvider('groq', [{ type: 'wait', ms: winner === 'primary' ? 5000 : 500 }, ...slowEnd]);
+      const provider = new FallbackProvider(primary, secondary, { log: () => undefined });
+      let ended = false;
+      const result = collect(run(provider)).then(() => (ended = true));
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(ended).toBe(false);
+      expect(primary.lastSignal?.aborted).toBe(winner === 'backup');
+      expect(secondary.lastSignal?.aborted).toBe(winner === 'primary');
+      await vi.advanceTimersByTimeAsync(5000);
+      await result;
+    });
+
+    it('asksTheBackupWhenThePrimaryStallsAfterAFullSentence', async () => {
+      const r = await race(stalls(60_000, 'Let me check. '), after(300, 'One car is free.'));
+      expect(r.error).toBeUndefined();
+      expect(texts(r.events)).toEqual(['Let me check. ', 'switched', 'One car is free.', 'done']);
+      expect(r.primary.lastSignal?.aborted).toBe(true);
+    });
+
+    it('leavesNoAbortListenerBehindWhenTheBackupTakesOver', async () => {
+      vi.useFakeTimers();
+      const { signal } = new AbortController();
+      const added = vi.spyOn(signal, 'addEventListener');
+      const removed = vi.spyOn(signal, 'removeEventListener');
+      const lead = new ScriptedProvider('gemini', [{ type: 'text', delta: 'The Corolla' }, { type: 'wait', ms: 9000 }, done]);
+      const backup = new ScriptedProvider('groq', [{ type: 'text', delta: ' is free.' }, done]);
+      const provider = new FallbackProvider(lead, backup, { log: () => undefined });
+      const result = collect(provider.stream([{ role: 'user', content: 'hi' }], [], signal));
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(texts(await result)).toEqual(['The Corolla', 'switched', ' is free.', 'done']);
+      expect(added).toHaveBeenCalled();
+      expect(removed).toHaveBeenCalledTimes(added.mock.calls.length);
+    });
+
+    it('givesUpWhenTheBackupStallsAfterItTookOver', async () => {
+      const r = await race([{ type: 'throw', error: httpError(503) }], stalls(60_000), 14_000);
+      expect(r.error).toBeInstanceOf(BackupTimeoutError);
+      expect(r.secondary.lastSignal?.aborted).toBe(true);
+    });
+
+    it('keepsTheRunningBackupWhenThePrimaryDiesDuringTheRace', async () => {
+      const r = await race(
+        [
+          { type: 'text', delta: 'The Corolla' },
+          { type: 'wait', ms: 2900 },
+          { type: 'throw', error: httpError(502) },
+        ],
+        after(1500, ' is free.'),
+      );
+      expect(texts(r.events)).toEqual(['The Corolla', 'switched', ' is free.', 'done']);
+      expect(r.secondary.calls).toBe(1);
+    });
+
+    it('givesUpOnAStalledPrimaryWhenNeitherSpeaksAgain', async () => {
+      const r = await race(stalls(60_000), after(60_000, 'y'), 10_000);
+      expect(r.error).toBeInstanceOf(BackupTimeoutError);
+    });
+
+    it('racesThePrimaryAgainstASlowBackupDuringAPauseAndEndsThePause', async () => {
+      vi.useFakeTimers();
+      const bad: Step[] = [{ type: 'throw', error: httpError(503) }];
+      const quick: Step[] = [{ type: 'text', delta: 'from groq' }, done];
+      const primary = new SequenceProvider('gemini', [bad, bad, [{ type: 'text', delta: 'from gemini' }, done]]);
+      const secondary = new SequenceProvider('groq', [quick, quick, after(7000, 'slow groq')]);
+      const provider = new FallbackProvider(primary, secondary, { log: () => undefined });
+      await collect(run(provider));
+      await collect(run(provider));
+      const third = collect(run(provider));
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(texts(await third)).toEqual(['switched', 'switched', 'from gemini', 'done']);
+      expect(texts(await collect(run(provider)))).toEqual(['from gemini', 'done']);
+    });
+  });
+
   describe('backup time limit', () => {
     afterEach(() => vi.useRealTimers());
 
@@ -402,13 +679,15 @@ describe('FallbackProvider', () => {
       expect(logs.some((l) => (l as { event: string }).event === 'llm_secondary_timeout')).toBe(false);
     });
 
-    it('timesOutOnlyTheFirstEventNotTheRestOfTheStream', async () => {
-      const { provider, logs } = limited(rateLimited, [
+    it('limitsEachPauseNotTheWholeReply', async () => {
+      const steady: Step[] = [
         { type: 'text', delta: 'fast start' },
-        { type: 'wait', ms: 300 },
+        { type: 'wait', ms: 180 },
         { type: 'text', delta: ' slow end' },
+        { type: 'wait', ms: 180 },
         done,
-      ]);
+      ];
+      const { provider, logs } = limited(rateLimited, steady, 300);
       const { events, error } = await collectUntilError(run(provider));
       expect(error).toBeUndefined();
       expect(events.map((e) => (e.type === 'text' ? e.delta : e.type))).toEqual(['switched', 'fast start', ' slow end', 'done']);

@@ -55,6 +55,12 @@ describe('maskPhonesIn', () => {
     );
   });
 
+  it('masks local numbers too, but not longer digit strings', () => {
+    expect(maskPhonesIn('customerPhone 0244123456, 233244123456, id 10244123456789')).toBe(
+      'customerPhone *******456, *********456, id 10244123456789',
+    );
+  });
+
   it('leaves text without a number alone', () => {
     expect(maskPhonesIn('Twilio said no (code 21211) for client:owner-0123abcd')).toBe(
       'Twilio said no (code 21211) for client:owner-0123abcd',

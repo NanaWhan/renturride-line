@@ -11,7 +11,8 @@ export function toE164(raw: string): string | null {
 
 const KEEP_DIGITS = 3;
 const MIN_DIGITS_TO_SHOW = 7;
-const E164_IN_TEXT = /\+[1-9]\d{7,14}/g;
+const PHONE_IN_TEXT = /\+[1-9]\d{7,14}|(?<!\w)(?:0|233)\d{9}(?!\w)/g;
+const KEY_IN_TEXT = /\b(?:(?:sk|pk|gsk)[-_]|AIza)[\w-]{8,}/g;
 
 export function maskPhone(raw: string): string {
   if (raw.startsWith('client:')) return raw;
@@ -22,5 +23,10 @@ export function maskPhone(raw: string): string {
 }
 
 export function maskPhonesIn(text: string): string {
-  return text.replace(E164_IN_TEXT, maskPhone);
+  return text.replace(PHONE_IN_TEXT, maskPhone);
+}
+
+export function safeToLog(value: unknown): string {
+  const text = value instanceof Error ? value.message : String(value);
+  return maskPhonesIn(text.replace(KEY_IN_TEXT, '[hidden]'));
 }
