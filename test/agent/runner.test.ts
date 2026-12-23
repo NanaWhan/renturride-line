@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CallSession } from '../../src/agent/session.js';
 import { runTurn, type ToolRegistry, type TurnLog } from '../../src/agent/runner.js';
-import { ReplayProvider, ScriptedProvider, done, httpError, type Step } from '../llm/fakes.js';
+import { ReplayProvider, ScriptedProvider, SequenceProvider, done, httpError, type Step } from '../llm/fakes.js';
 import { FallbackProvider } from '../../src/llm/fallback.js';
 import { QuotaExhaustedError, type LlmProvider } from '../../src/llm/types.js';
 import { FILLER, PROVIDER_FAILED, QUOTA_EXHAUSTED, STILL_WORKING } from '../../src/agent/runner.js';
@@ -236,7 +236,7 @@ describe('runTurn', () => {
     vi.useFakeTimers();
     const t = setup();
     const provider = new ScriptedProvider('groq', [
-      { type: 'text', delta: 'Hel' },
+      { type: 'text', delta: 'Hello. ' },
       { type: 'wait', ms: 500 },
       { type: 'text', delta: 'lo' },
       done,
@@ -246,7 +246,7 @@ describe('runTurn', () => {
     t.session.abort();
     await vi.advanceTimersByTimeAsync(1000);
     await turn;
-    expect(t.sent).toEqual([{ type: 'text', token: 'Hel', last: false }]);
+    expect(t.sent).toEqual([{ type: 'text', token: 'Hello.', last: false }]);
     expect(t.logs[0]).toMatchObject({ interrupted: true });
   });
 
@@ -337,10 +337,16 @@ describe('runTurn with a tool that holds the turn', () => {
   });
 });
 
-function rounds(...steps: Step[][]): LlmProvider {
+function rounds(...steps: Step[][]): LlmProvider & { readonly calls: number } {
   const providers = steps.map((s) => new ScriptedProvider('groq', s));
   let next = 0;
-  return { name: 'groq', stream: (messages, tools, signal) => providers[next++]!.stream(messages, tools, signal) };
+  return {
+    name: 'groq',
+    get calls() {
+      return next;
+    },
+    stream: (messages, tools, signal) => providers[next++]!.stream(messages, tools, signal),
+  };
 }
 
 describe('runTurn progress line', () => {
@@ -389,15 +395,14 @@ describe('runTurn progress line', () => {
     expect(t.text()).toBe('Done. More.');
   });
 
-  it('neverSpeaksItInTheFirstRound', async () => {
+  it('fillsTheSilenceAfterTheFillerInTheFirstRoundToo', async () => {
     vi.useFakeTimers();
     const t = setup();
     const provider = rounds([{ type: 'wait', ms: 6000 }, { type: 'text', delta: 'Hi.' }, done]);
     const turn = runTurn(t.session, provider, t.tools, t.send, t.opts);
     await vi.advanceTimersByTimeAsync(7000);
     await turn;
-    expect(t.text()).toBe(`${FILLER}Hi.`);
-    expect(t.text()).not.toContain(STILL_WORKING);
+    expect(t.text()).toBe(`${FILLER}${STILL_WORKING}Hi.`);
   });
 
   it('speaksItAtMostOncePerRound', async () => {
@@ -567,6 +572,7 @@ describe('runTurn with a backup model that never answers', () => {
     await turn;
     expect(t.sent).toEqual([
       { type: 'text', token: FILLER, last: false },
+      { type: 'text', token: STILL_WORKING, last: false },
       { type: 'text', token: PROVIDER_FAILED, last: false },
       { type: 'text', token: '', last: true },
     ]);
@@ -584,10 +590,182 @@ describe('runTurn with a backup model that never answers', () => {
     t.session.abort();
     await vi.advanceTimersByTimeAsync(20_000);
     await turn;
-    expect(t.text()).toBe(FILLER);
+    expect(t.text()).toBe(`${FILLER}${STILL_WORKING}`);
     expect(t.text()).not.toContain(PROVIDER_FAILED);
     expect(t.logs[0]).toMatchObject({ interrupted: true });
     expect(t.logs[0]).not.toHaveProperty('error');
     expect(fallbackLogs.some((l) => (l as { event: string }).event === 'llm_secondary_timeout')).toBe(false);
+  });
+});
+
+describe('spacing between spoken parts', () => {
+  it('putsASpaceBetweenTextBeforeAndAfterATool', async () => {
+    const t = setup();
+    const provider = new ReplayProvider([
+      [{ type: 'text', delta: 'I will check now.' }, { type: 'tool_calls', calls: [{ id: 'c1', name: 'nope', args: {} }] }, done],
+      [{ type: 'text', delta: 'The ' }, { type: 'text', delta: 'Corolla is free.' }, done],
+    ]);
+    await runTurn(t.session, provider, t.tools, t.send, t.opts);
+    expect(t.text()).toBe('I will check now. The Corolla is free.');
+  });
+});
+
+describe('words after let me check', () => {
+  const parts = (...deltas: string[]) => deltas.map((delta) => ({ type: 'text' as const, delta }));
+
+  it('areNotSpokenOrRememberedWhenAToolFollows', async () => {
+    const t = setup();
+    const first = [...parts('Let me ', 'check. Friday is', ' 25 December, 10:00 UTC.'), ...toolTurn()];
+    await runTurn(t.session, new ReplayProvider([first, [...parts('Two cars are free.'), done]]), t.tools, t.send, t.opts);
+    expect(t.text()).toBe('Let me check. Two cars are free.');
+    expect(JSON.stringify(t.session.history)).not.toContain('UTC');
+  });
+
+  it('dropsWorkingNotesBeforeTheFirstSearchEvenWithoutLetMeCheck', async () => {
+    const t = setup();
+    const first = [...parts('Thursday is 24 December. Pickup 8 AM', ' is 08:00 UTC. The caller gave dates.'), ...toolTurn()];
+    await runTurn(t.session, new ReplayProvider([first, [...parts('Two cars are free.'), done]]), t.tools, t.send, t.opts);
+    expect(t.text()).toBe('Thursday is 24 December. Two cars are free.');
+    expect(JSON.stringify(t.session.history)).not.toContain('UTC');
+  });
+
+  it.each([
+    "They haven't given a pickup area, but the rules say to search with the dates provided. ",
+    'They gave the dates but no area. ',
+    'The rules say to search first. ',
+    "Per the rules, I need the pickup area before searching, so I'll ask for it. ",
+    'Actually, the search needs the area. ',
+    'The user wants a Rio. ',
+    'My instructions say to search straight away. ',
+  ])('neverSaysItsOwnThinkingBeforeATool: %s', async (note) => {
+    const t = setup();
+    const first = [...parts(note, 'Let me check.'), ...toolTurn()];
+    await runTurn(t.session, new ReplayProvider([first, [...parts('Two cars are free.'), done]]), t.tools, t.send, t.opts);
+    expect(t.text().trim()).toBe('Let me check. Two cars are free.');
+    expect(JSON.stringify(t.session.history)).not.toContain(note.trim());
+  });
+
+  it('dropsItsOwnThinkingLaterInTheCallToo', async () => {
+    const t = setup();
+    const replies = [
+      toolTurn(),
+      [
+        ...parts('The cal', "ler didn't give a budget. They haven't given", ' an area. The Corolla ', 'is free. Let me check.'),
+        ...toolTurn('c2'),
+      ],
+      [...parts('Two cars are free.'), done],
+    ];
+    await runTurn(t.session, new ReplayProvider(replies), t.tools, t.send, t.opts);
+    expect(t.text().trim()).toBe('The Corolla is free. Let me check. Two cars are free.');
+  });
+
+  it.each([
+    'They are both automatic. The owner said yes. ',
+    'The owner confirmed it. They said it is free. ',
+    'The Corolla is free. The total is ten cedis. ',
+    'They',
+  ])('stillSaysOrdinarySentencesAfterATool: %s', async (reply) => {
+    const t = setup();
+    await runTurn(t.session, new ReplayProvider([toolTurn(), [...parts(...reply.split(/(?<= )/)), done]]), t.tools, t.send, t.opts);
+    expect(t.text()).toBe(reply);
+  });
+
+  it('speaksEachWordAtOnceAfterATool', async () => {
+    const t = setup();
+    await runTurn(t.session, new ReplayProvider([toolTurn(), [...parts('Two ', 'cars ', 'are free.'), done]]), t.tools, t.send, t.opts);
+    expect(t.sent.map((m) => m.token)).toEqual(['Two ', 'cars ', 'are free.', '']);
+  });
+
+  it('speaksAndRemembersPricesInFullWords', async () => {
+    const t = setup();
+    await runTurn(t.session, new ReplayProvider([[...parts('It is 1', '500 ced', 'is in total.'), done]]), t.tools, t.send, t.opts);
+    expect(t.text()).toBe('It is one thousand five hundred cedis in total.');
+    expect(t.session.history.at(-1)).toEqual({ role: 'assistant', content: 'It is one thousand five hundred cedis in total.' });
+  });
+
+  it('answersAQuestionAboutUtcInsteadOfGoingSilent', async () => {
+    const t = setup();
+    await runTurn(t.session, new ReplayProvider([[...parts('Ghana time ', 'is UTC.'), done]]), t.tools, t.send, t.opts);
+    expect(t.text()).toBe('Ghana time is UTC.');
+  });
+
+  it.each([
+    ['Yes. Ghana time is UTC.', 'Yes. Ghana time is UTC.'],
+    ['It is the same as UTC. ', 'It is the same as UTC. '],
+    ['Yes. Ghana time is UTC. Which days?', 'Yes. Ghana time is UTC. Which days?'],
+    ['Yes. The caller wants 10:00Z. Which days?', 'Yes. Which days?'],
+  ])('saysTheWholeAnswerWhenNoToolFollows: %s', async (reply, heard) => {
+    const t = setup();
+    await runTurn(t.session, new ReplayProvider([[...parts(reply), done]]), t.tools, t.send, t.opts);
+    expect(t.text()).toBe(heard);
+  });
+
+  it('hidesPhoneNumbersAndKeysInTheErrorItLogs', async () => {
+    const t = setup();
+    const logged: { error?: string }[] = [];
+    const error = Object.assign(new Error('Bad args +233200000001 or 0200000001, key sk-or-v1-abcdef123456'), { status: 400 });
+    await runTurn(t.session, new SequenceProvider('groq', [[{ type: 'throw', error }]]), t.tools, t.send, {
+      ...t.opts,
+      log: (entry) => logged.push(entry),
+    });
+    expect(logged[0]?.error).toBe('Bad args +*********001 or *******001, key [hidden]');
+  });
+
+  it('areSpokenInFullWhenNoToolFollows', async () => {
+    const t = setup();
+    const reply = parts('Let me check that. ', 'You said zero two zero. ', 'Is that right?');
+    await runTurn(t.session, new ReplayProvider([[...reply, done]]), t.tools, t.send, t.opts);
+    expect(t.text()).toBe('Let me check that. You said zero two zero. Is that right?');
+    expect(t.session.history.at(-1)).toMatchObject({ content: 'Let me check that. You said zero two zero. Is that right?' });
+  });
+});
+
+describe('short connection drops', () => {
+  const dropped = Object.assign(new Error('Connection error.'), { name: 'APIConnectionError' });
+  const drop: Step[] = [{ type: 'throw', error: dropped }];
+  const reply: Step[] = [{ type: 'text', delta: 'Here is a Corolla.' }, done];
+
+  it('retriesQuietlyAndThenAnswers', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    const turn = runTurn(t.session, rounds(drop, drop, reply), t.tools, t.send, t.opts);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await turn;
+    expect(t.text()).toContain('Here is a Corolla.');
+    expect(t.text()).not.toContain('Sorry');
+  });
+
+  it('givesUpAfterThreeRetries', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    const provider = rounds(drop, drop, drop, drop, reply);
+    const turn = runTurn(t.session, provider, t.tools, t.send, t.opts);
+    await vi.advanceTimersByTimeAsync(20_000);
+    await turn;
+    expect(provider.calls).toBe(4);
+    expect(t.text()).toContain(PROVIDER_FAILED);
+  });
+
+  it('doesNotRepeatWordsAlreadySpoken', async () => {
+    const t = setup();
+    const cut: Step[] = [
+      { type: 'text', delta: 'One car. ' },
+      { type: 'throw', error: dropped },
+    ];
+    await runTurn(t.session, rounds(cut, reply), t.tools, t.send, t.opts);
+    expect(t.text()).toBe(`One car. ${PROVIDER_FAILED}`);
+  });
+
+  it('stopsRetryingWhenTheCallerInterrupts', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    const provider = rounds(drop, reply);
+    const turn = runTurn(t.session, provider, t.tools, t.send, t.opts);
+    await vi.advanceTimersByTimeAsync(100);
+    t.session.abort();
+    await vi.advanceTimersByTimeAsync(5000);
+    await turn;
+    expect(provider.calls).toBe(1);
+    expect(t.text()).toBe('');
   });
 });

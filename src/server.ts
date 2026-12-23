@@ -10,14 +10,12 @@ import { BackendWaker } from './backend/wake.js';
 import type { Config } from './config.js';
 import { callbackGreeting, linkAnswer, validCallbackSignature } from './callbacks.js';
 import { Coordinator } from './coordinator.js';
-import { DemoLinkStore } from './demo-links.js';
+import { captionText, DemoLinkStore } from './demo-links.js';
 import { CallRateLimiter, TOO_MANY_CALLS } from './guards.js';
-import { FallbackProvider } from './llm/fallback.js';
-import { GeminiProvider } from './llm/gemini.js';
-import { GroqProvider } from './llm/groq.js';
+import { providerFor } from './llm/provider.js';
 import { logTurn } from './metrics.js';
 import { CallRegistry, handleRelaySocket, OWNER_FINISH_MS, type RelayDeps } from './relay.js';
-import { ownerGreeting, ownerKeyHandler, ownerTools } from './tools/owner.js';
+import { ownerGreeting, ownerKeyHandler, ownerSilence, ownerTools } from './tools/owner.js';
 import { renterTools } from './tools/renter.js';
 import { ownerCallPlacer, renterCallbackPlacer } from './twilio/calls.js';
 import {
@@ -73,11 +71,6 @@ function recordDemoPaymentLink(
   }
 }
 
-function briefLine(text: string, max = 110): string {
-  const clean = text.replace(/\s+/g, ' ').trim();
-  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
-}
-
 function recordDemoEvent(
   demoLinks: DemoLinkStore,
   notice: { ownerTarget: string | undefined; step: string; detail: string; ms?: number },
@@ -129,7 +122,7 @@ function defaultDeps(cfg: Config, coordinator: Coordinator, demoLinks: DemoLinkS
   });
   const owner = ownerTools(coordinator);
   return {
-    provider: new FallbackProvider(GeminiProvider.fromConfig(cfg), GroqProvider.fromConfig(cfg)),
+    provider: providerFor(cfg),
     toolsFor: (role) => (role === 'renter' ? renter : owner),
     systemFor: (role) => systemPromptFor(role),
     logTurn: (entry) => {
@@ -165,17 +158,19 @@ function defaultDeps(cfg: Config, coordinator: Coordinator, demoLinks: DemoLinkS
       if (session.role !== 'renter') return;
       const pair = demoLinks.pairForCall(session.callSid);
       if (pair && text.trim()) {
-        demoLinks.addEvent(pair, { step: 'caller', detail: briefLine(text) });
+        demoLinks.addEvent(pair, { step: 'caller', detail: captionText(text) });
       }
     },
     onAssistantReply: (session, text) => {
       if (session.role !== 'renter') return;
       const pair = demoLinks.pairForCall(session.callSid);
       if (pair && text.trim()) {
-        demoLinks.addEvent(pair, { step: 'assistant', detail: briefLine(text) });
+        demoLinks.addEvent(pair, { step: 'assistant', detail: captionText(text) });
       }
     },
     onDtmf: ownerKeyHandler(coordinator),
+    ownerSilence: ownerSilence(coordinator),
+    onDrop: (session) => coordinator.onRenterHangup(session.callSid),
     onClose: (session) => {
       if (session.role === 'renter') {
         coordinator.onRenterHangup(session.callSid);
@@ -185,7 +180,8 @@ function defaultDeps(cfg: Config, coordinator: Coordinator, demoLinks: DemoLinkS
   };
 }
 
-const TOKENS_PER_HOUR = 20;
+const TOKENS_PER_HOUR = 60;
+const DEMO_CALLS_PER_HOUR = 20;
 const PUBLIC_DIR = new URL('../public/', import.meta.url);
 const DEMO_3D_DIR = resolve(fileURLToPath(new URL('../public/demo-3d', import.meta.url)));
 const ASSET_TYPES: Record<string, string> = {
@@ -200,6 +196,7 @@ export async function buildServer(
     demoLinks?: DemoLinkStore;
     limiter?: CallRateLimiter;
     tokenLimiter?: CallRateLimiter;
+    demoLimiter?: CallRateLimiter;
     waker?: BackendWaker;
   } = {},
 ): Promise<FastifyInstance> {
@@ -211,6 +208,7 @@ export async function buildServer(
     coordinator = defaultCoordinator(cfg, demoLinks),
     limiter = new CallRateLimiter(),
     tokenLimiter = new CallRateLimiter(TOKENS_PER_HOUR),
+    demoLimiter = new CallRateLimiter(DEMO_CALLS_PER_HOUR),
     waker,
     ...relayOverrides
   } = overrides;
@@ -294,12 +292,12 @@ export async function buildServer(
       deps.logEvent({ event: 'voice_client_refused', callSid: params.CallSid });
       return reply.type('text/xml').send(sayAndHangupTwiml('Sorry, this demo line only takes calls from the demo page. Goodbye.'));
     }
-    if (!limiter.allow(from)) {
+    if (!demoLimiter.allow(from)) {
       deps.logEvent({ event: 'call_rate_limited', callSid: params.CallSid });
       return reply.type('text/xml').send(sayAndHangupTwiml(TOO_MANY_CALLS));
     }
     backendWaker.wake('call');
-    return reply.type('text/xml').send(renterTwiml(cfg, { ownerTarget: ownerTargetFor(pair), callerName: 'Judge' }));
+    return reply.type('text/xml').send(renterTwiml(cfg, { ownerTarget: ownerTargetFor(pair) }));
   });
 
   app.post('/voice/incoming', async (req, reply) => {

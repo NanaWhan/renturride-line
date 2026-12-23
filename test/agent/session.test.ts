@@ -44,17 +44,26 @@ describe('CallSession', () => {
     expect(messages.at(-1)).toEqual({ role: 'assistant', content: 'assistant 16' });
   });
 
-  it('factsLineSaysCallerPhoneAndCustomerPhoneAreKnownWithoutTheNumbers', () => {
+  it('factsLineGivesOnlyTheLastThreeDigitsAsWords', () => {
     const s = sessionWithTurns(1);
-    s.facts.callerPhone = '+233244000000';
-    s.facts.customerPhone = '+233541111111';
+    s.facts.callerPhone = '+233244000405';
+    s.facts.customerPhone = '+233200000289';
     s.facts.area = 'Osu';
     const line = s.trimmedMessages('SYSTEM')[1];
-    expect(line).toEqual({ role: 'system', content: 'Known so far: callerPhone: known; customerPhone: known; area: Osu.' });
-    expect(JSON.stringify(s.trimmedMessages('SYSTEM'))).not.toContain('233244000000');
-    expect(JSON.stringify(s.trimmedMessages('SYSTEM'))).not.toContain('233541111111');
-    expect(s.facts.callerPhone).toBe('+233244000000');
-    expect(s.facts.customerPhone).toBe('+233541111111');
+    expect(line).toEqual({
+      role: 'system',
+      content: 'Known so far: callerPhone: number ending in four zero five; customerPhone: number ending in two eight nine; area: Osu.',
+    });
+    expect(JSON.stringify(s.trimmedMessages('SYSTEM'))).not.toMatch(/\d{4}/);
+    expect(s.facts.callerPhone).toBe('+233244000405');
+    expect(s.facts.customerPhone).toBe('+233200000289');
+  });
+
+  it('aWebCallIsNotAKnownPhoneNumber', () => {
+    const s = sessionWithTurns(1);
+    s.facts.callerPhone = 'client:renter-a1b2c3d4';
+    const line = s.trimmedMessages('SYSTEM')[1];
+    expect(line).toEqual({ role: 'system', content: 'Known so far: callerPhone: none, this is a web call.' });
   });
 
   it('trimOmitsFactsLineWhenNoFacts', () => {

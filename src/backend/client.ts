@@ -25,17 +25,19 @@ const carOption = z.object({
   transmission: z.string(),
   dailyRate: z.number(),
   totalAmount: z.number(),
+  totalToPay: z.number(),
   location: z.string().nullable(),
   ownerPhone: z.string(),
   ownerAnswerRate: z.number(),
 });
 export type CarOption = z.infer<typeof carOption>;
 
-const hold = z.object({ bookingId: z.string(), holdExpiresAt: z.string(), totalAmount: z.number() });
+const hold = z.object({ bookingId: z.string(), holdExpiresAt: z.string(), totalAmount: z.number(), totalToPay: z.number() });
 export type Hold = z.infer<typeof hold>;
 
 const ownerAnswerResult = z.object({ holdStatus: z.enum(['owner_confirmed', 'released', 'waiting']) });
 const ownerLinkResult = z.object({ linkExpiresAt: z.string() });
+const cancelResult = z.object({ holdStatus: z.literal('cancelled') });
 const paymentLinkResult = z.object({ paymentLink: z.string(), expiresAt: z.string() });
 export type PaymentLink = z.infer<typeof paymentLinkResult>;
 
@@ -104,6 +106,10 @@ export class BackendClient {
 
   ownerLink(bookingId: string): Promise<Result<z.infer<typeof ownerLinkResult>>> {
     return this.request('POST', `/api/voice/holds/${encodeURIComponent(bookingId)}/owner-link`, ownerLinkResult, { body: {} });
+  }
+
+  cancelHold(bookingId: string): Promise<Result<z.infer<typeof cancelResult>>> {
+    return this.request('POST', `/api/voice/holds/${encodeURIComponent(bookingId)}/cancel`, cancelResult, { body: {} });
   }
 
   paymentLink(bookingId: string): Promise<Result<PaymentLink>> {

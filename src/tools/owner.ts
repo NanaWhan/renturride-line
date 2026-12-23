@@ -2,9 +2,10 @@ import { z } from 'zod';
 import type { ToolRegistry } from '../agent/runner.js';
 import type { CallSession } from '../agent/session.js';
 import type { Coordinator, OwnerRequest, OwnerResult, ResolveResult } from '../coordinator.js';
+import type { OwnerSilence } from '../relay.js';
 import { spokenDateTime } from '../speech.js';
 
-export type OwnerCoordinator = Pick<Coordinator, 'resolve'>;
+export type OwnerCoordinator = Pick<Coordinator, 'resolve' | 'ownerSaidNo'>;
 
 export interface CallIo {
   say(text: string): void;
@@ -18,12 +19,14 @@ export const OWNER_LINES = {
   thanksNo: 'Thanks for letting me know. Goodbye.',
   thanksNoAnswer: "No problem, I'll let the customer know. Goodbye.",
   movedOn: 'Thanks, the customer has already moved on. No action needed. Goodbye.',
+  stillThere: "Are you still there? Press 1 if the car is free, or 2 if it's not.",
+  silent: "I can't hear anyone, so I'll hang up now. Goodbye.",
   failed: 'Sorry, something went wrong on my side. Goodbye.',
 } as const;
 
 export function ownerGreeting(request: Pick<OwnerRequest, 'car' | 'start' | 'end' | 'area'>): string {
   return (
-    `Hi, this is the RentUrRide assistant, an AI. A customer wants your ${request.car} ` +
+    `Hi, this is the RentUrRide assistant, an AI. This call is recorded. A customer wants your ${request.car} ` +
     `from ${spokenDateTime(request.start)} to ${spokenDateTime(request.end)}, pickup ${request.area}. ` +
     "Press 1 if it's free, 2 if not."
   );
@@ -73,6 +76,7 @@ export function ownerKeyHandler(coordinator: OwnerCoordinator): (session: CallSe
       result = { outcome: 'no' };
     } else if (digit === '2') {
       state.awaitingBusyUntil = true;
+      if (session.facts.bookingId) coordinator.ownerSaidNo(session.facts.bookingId);
       session.facts.ownerSaid = 'the car is not free; you asked when it will be free again';
       io.say(OWNER_LINES.askWhenFree);
       return true;
@@ -89,6 +93,21 @@ export function ownerKeyHandler(coordinator: OwnerCoordinator): (session: CallSe
       io.end();
     });
     return true;
+  };
+}
+
+export function ownerSilence(coordinator: OwnerCoordinator): OwnerSilence {
+  return {
+    ask: (session) => (keyStateOf(session).awaitingBusyUntil ? OWNER_LINES.askWhenFree : OWNER_LINES.stillThere),
+    end: (session, io) => {
+      const state = keyStateOf(session);
+      const saidNo = state.awaitingBusyUntil;
+      state.done = true;
+      io.say(saidNo ? OWNER_LINES.thanksNo : OWNER_LINES.silent);
+      io.end();
+      const bookingId = session.facts.bookingId;
+      if (bookingId) void coordinator.resolve(bookingId, { outcome: saidNo ? 'no' : 'no_answer' });
+    },
   };
 }
 

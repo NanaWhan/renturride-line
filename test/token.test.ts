@@ -167,9 +167,9 @@ describe('GET /token', () => {
     await app.close();
   });
 
-  it('defaultLimiterAllowsTwentyPerHour', async () => {
+  it('defaultLimiterAllowsSixtyPerHour', async () => {
     const app = await buildServer(testConfig(demoEnv));
-    for (let i = 0; i < 20; i++) expect((await app.inject({ method: 'GET', url: '/token?role=renter' })).statusCode).toBe(200);
+    for (let i = 0; i < 60; i++) expect((await app.inject({ method: 'GET', url: '/token?role=renter' })).statusCode).toBe(200);
     expect((await app.inject({ method: 'GET', url: '/token?role=renter' })).statusCode).toBe(429);
     await app.close();
   });
@@ -197,7 +197,7 @@ describe('POST /voice/client', () => {
     expect(res.headers['content-type']).toContain('text/xml');
     expect(res.body).toContain('<ConversationRelay');
     expect(res.body).toContain('<Parameter name="ownerTarget" value="client:owner-0123abcd"/>');
-    expect(res.body).toContain('<Parameter name="callerName" value="Judge"/>');
+    expect(res.body).not.toContain('callerName');
     expect(res.body).toContain('<Parameter name="role" value="renter"/>');
     await app.close();
   });
@@ -225,13 +225,13 @@ describe('POST /voice/client', () => {
     await app.close();
   });
 
-  it('voiceClientSixthCallFromSameIdentityRefused', async () => {
+  it('voiceClientTwentyFirstCallFromSameIdentityRefused', async () => {
     const app = await buildServer(cfg);
     const call = (from: string) => app.inject(signedForm(cfg, '/voice/client', { CallSid: 'CA1', From: from }));
-    for (let i = 0; i < 5; i++) expect((await call('client:renter-0123abcd')).body).toContain('<ConversationRelay');
-    const sixth = await call('client:renter-0123abcd');
-    expect(sixth.body).toContain('too many calls');
-    expect(sixth.body).toContain('<Hangup/>');
+    for (let i = 0; i < 20; i++) expect((await call('client:renter-0123abcd')).body).toContain('<ConversationRelay');
+    const extra = await call('client:renter-0123abcd');
+    expect(extra.body).toContain('too many calls');
+    expect(extra.body).toContain('<Hangup/>');
     expect((await call('client:renter-89abcdef')).body).toContain('<ConversationRelay');
     await app.close();
   });

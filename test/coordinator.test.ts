@@ -643,6 +643,52 @@ describe('Coordinator', () => {
     });
   });
 
+  describe('a request the caller cancelled', () => {
+    it('stopsTheWaitAndTellsTheOwnerNoActionIsNeeded', async () => {
+      const { coordinator, calls } = setup();
+      const waiting = coordinator.requestOwnerAnswer(request());
+      await vi.advanceTimersByTimeAsync(0);
+      coordinator.cancel('b1');
+      expect(await waiting).toEqual({ outcome: 'hold_gone' });
+      expect(await coordinator.resolve('b1', { outcome: 'yes' })).toEqual({ status: 'moved_on' });
+      expect(calls.ownerAnswer).toEqual([]);
+      expect(calls.paymentLink).toEqual([]);
+      expect(coordinator.ownerRequest('b1')).toBeUndefined();
+    });
+
+    it('aLateYesSendsNoPaymentLink', async () => {
+      const { coordinator, calls } = setup();
+      void coordinator.requestOwnerAnswer(request(), 30000);
+      await vi.advanceTimersByTimeAsync(30000);
+      coordinator.cancel('b1');
+      expect(await coordinator.resolve('b1', { outcome: 'yes' })).toEqual({ status: 'moved_on' });
+      expect(calls.paymentLink).toEqual([]);
+    });
+
+    it('aBookedCallBackIsDropped', async () => {
+      const { coordinator, calls } = setup({ renterDialler: true });
+      void coordinator.requestOwnerAnswer(request(), 30000);
+      await vi.advanceTimersByTimeAsync(30000);
+      coordinator.scheduleCallback('b1', '+233244123456', new Date(Date.now() + 60_000).toISOString());
+      coordinator.cancel('b1');
+      expect(await coordinator.onLinkAnswer('b1', 'yes')).toBe('no_callback');
+      await vi.advanceTimersByTimeAsync(3 * 60 * 60 * 1000);
+      expect(calls.renterCalls).toEqual([]);
+      expect(calls.paymentLink).toEqual([]);
+    });
+
+    it('takesNoCallBackAfterwards', async () => {
+      const { coordinator } = setup();
+      void coordinator.requestOwnerAnswer(request());
+      coordinator.cancel('b1');
+      expect(coordinator.scheduleCallback('b1', '+233244123456')).toBe('unknown');
+    });
+
+    it('anUnknownBookingIsIgnored', () => {
+      expect(() => setup().coordinator.cancel('nope')).not.toThrow();
+    });
+  });
+
   describe('phone numbers in logs', () => {
     it('masksNumbersInAFailedOwnerDial', async () => {
       const { coordinator, events } = setup({

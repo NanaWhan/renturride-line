@@ -22,6 +22,7 @@ const car = {
   transmission: 'automatic',
   dailyRate: 450,
   totalAmount: 900,
+  totalToPay: 1102.5,
   location: 'East Legon',
   ownerPhone: '+233244000001',
   ownerAnswerRate: 0.5,
@@ -38,6 +39,18 @@ const holdReq = {
 };
 
 describe('BackendClient', () => {
+  it('cancelsAHold', async () => {
+    const { impl, calls } = fakeFetch(200, { holdStatus: 'cancelled' });
+    const result = await new BackendClient('http://backend.test', 'tok', impl).cancelHold('b 1');
+    expect(result).toEqual({ ok: true, value: { holdStatus: 'cancelled' } });
+    expect(String(calls[0]?.url)).toBe('http://backend.test/api/voice/holds/b%201/cancel');
+  });
+
+  it('saysWhenACancelledHoldWasAlreadyPaid', async () => {
+    const { impl } = fakeFetch(409, { code: 'already_paid', message: 'That booking is already paid' });
+    expect(await new BackendClient('http://backend.test', 'tok', impl).cancelHold('b1')).toMatchObject({ ok: false, code: 'already_paid' });
+  });
+
   it('sendsVoiceTokenAndSearchQuery', async () => {
     const { impl, calls } = fakeFetch(200, [car]);
     const client = new BackendClient('http://backend.test/', 'tok', impl);
@@ -60,11 +73,26 @@ describe('BackendClient', () => {
   });
 
   it('postsHoldAsJson', async () => {
-    const { impl, calls } = fakeFetch(201, { bookingId: 'b1', holdExpiresAt: '2026-12-07T10:30:00Z', totalAmount: 900 });
+    const { impl, calls } = fakeFetch(201, {
+      bookingId: 'b1',
+      holdExpiresAt: '2026-12-07T10:30:00Z',
+      totalAmount: 900,
+      totalToPay: 1102.5,
+    });
     const result = await new BackendClient('http://backend.test', 'tok', impl).createHold(holdReq);
-    expect(result).toEqual({ ok: true, value: { bookingId: 'b1', holdExpiresAt: '2026-12-07T10:30:00Z', totalAmount: 900 } });
+    expect(result).toEqual({
+      ok: true,
+      value: { bookingId: 'b1', holdExpiresAt: '2026-12-07T10:30:00Z', totalAmount: 900, totalToPay: 1102.5 },
+    });
     expect(calls[0]!.init.method).toBe('POST');
     expect(JSON.parse(calls[0]!.init.body as string)).toEqual(holdReq);
+  });
+
+  it('refusesASearchWithoutTheFullPrice', async () => {
+    const { totalToPay: _, ...rentalOnly } = car;
+    const { impl } = fakeFetch(200, [rentalOnly]);
+    const query = { start: '2026-12-11T10:00:00Z', end: '2026-12-13T18:00:00Z' };
+    await expect(new BackendClient('http://backend.test', 'tok', impl).searchCars(query)).rejects.toThrow(BackendError);
   });
 
   it('maps409UnavailableToFailure', async () => {

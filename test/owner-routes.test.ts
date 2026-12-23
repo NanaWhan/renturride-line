@@ -87,7 +87,7 @@ describe('owner routes', () => {
     expect(res.statusCode).toBe(200);
     expect(res.headers['content-type']).toContain('text/xml');
     expect(res.body).toContain(
-      'welcomeGreeting="Hi, this is the RentUrRide assistant, an AI. A customer wants your Toyota Corolla 2019 from Friday 11 December 10:00 to Sunday 13 December 18:00, pickup East Legon. Press 1 if it&apos;s free, 2 if not."',
+      'welcomeGreeting="Hi, this is the RentUrRide assistant, an AI. This call is recorded. A customer wants your Toyota Corolla 2019 from Friday 11 December at ten AM to Sunday 13 December at six PM, pickup East Legon. Press 1 if it&apos;s free, 2 if not."',
     );
     expect(res.body).toContain('<Parameter name="role" value="owner"/>');
     expect(res.body).toContain('<Parameter name="bookingId" value="b1"/>');

@@ -11,7 +11,7 @@ export function validCallbackSignature(secret: string, body: Buffer, signature: 
 }
 
 export function callbackGreeting(kind: CallbackKind, car: string): string {
-  const intro = "Hi, it's the RentUrRide AI assistant.";
+  const intro = "Hi, it's the RentUrRide AI assistant. This call is recorded.";
   if (kind === 'yes')
     return `${intro} Good news, the owner confirmed your ${car}. I've texted you the payment link. Anything else I can help with?`;
   if (kind === 'link_failed')

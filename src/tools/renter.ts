@@ -1,12 +1,16 @@
 import { z } from 'zod';
 import type { ToolRegistry } from '../agent/runner.js';
-import type { CallSession } from '../agent/session.js';
+import { wantsOut, type CallSession } from '../agent/session.js';
 import type { BackendClient, CarOption } from '../backend/client.js';
 import type { Coordinator, WaitResult } from '../coordinator.js';
 import { toE164 } from '../phone.js';
-import { spokenDateTime } from '../speech.js';
+import { phonesIn, digitsIn, spokenCedis, spokenDateTime, spokenDigits, spokenReference } from '../speech.js';
+import { phoneAgreement, turnsDown, type PhoneAgreement } from './agreed-phone.js';
 
-export type RenterBackend = Pick<BackendClient, 'searchCars' | 'createHold' | 'paymentLink' | 'ownerLink' | 'bookingsByPhone'>;
+export type RenterBackend = Pick<
+  BackendClient,
+  'searchCars' | 'createHold' | 'cancelHold' | 'paymentLink' | 'ownerLink' | 'bookingsByPhone'
+>;
 
 export interface PaymentLinkNotice {
   ownerTarget: string | undefined;
@@ -32,7 +36,7 @@ export interface DemoEventNotice {
 }
 
 export interface RenterOwnerLink {
-  coordinator: Pick<Coordinator, 'requestOwnerAnswer' | 'scheduleCallback'>;
+  coordinator: Pick<Coordinator, 'requestOwnerAnswer' | 'scheduleCallback' | 'cancel' | 'holdBackLink'>;
   targetFor(session: CallSession): string;
   onPaymentLink?(notice: PaymentLinkNotice): void;
   onDemoEvent?(notice: DemoEventNotice): void;
@@ -44,11 +48,16 @@ export const STILL_WAITING = 'Still waiting for the owner. ';
 const PROGRESS_EVERY_MS = 10000;
 
 interface RenterState {
-  lastSearch?: { start: string; end: string; options: CarOption[] };
-  hold?: { bookingId: string; car: string; start: string; end: string; area: string };
+  lastSearch?: { start: string; end: string; options: CarOption[]; taken: Set<string> };
+  hold?: { bookingId: string; vehicleId: string; car: string; start: string; end: string; area: string };
+  heldHere: Set<string>;
   ownerYes: Set<string>;
   ownerLinkExpiresAt: Map<string, string>;
+  ownerSilent: Set<string>;
+  linkSent: Set<string>;
+  cancelledCar?: string;
   missingPhoneAtUserTurns?: number;
+  unconfirmedPhone?: { phone: string; userTurns: number };
 }
 
 const states = new WeakMap<CallSession, RenterState>();
@@ -56,7 +65,7 @@ const states = new WeakMap<CallSession, RenterState>();
 function stateOf(session: CallSession): RenterState {
   let state = states.get(session);
   if (!state) {
-    state = { ownerYes: new Set(), ownerLinkExpiresAt: new Map() };
+    state = { heldHere: new Set(), ownerYes: new Set(), ownerLinkExpiresAt: new Map(), ownerSilent: new Set(), linkSent: new Set() };
     states.set(session, state);
   }
   return state;
@@ -68,6 +77,26 @@ export function markOwnerYes(session: CallSession, bookingId: string): void {
 
 export function currentHold(session: CallSession): RenterState['hold'] {
   return stateOf(session).hold;
+}
+
+function markTaken(session: CallSession, vehicleId: string): void {
+  const search = stateOf(session).lastSearch;
+  if (!search) return;
+  search.taken.add(vehicleId);
+  offerWhatIsLeft(session);
+}
+
+function putBackOnOffer(session: CallSession, vehicleId: string): void {
+  if (stateOf(session).lastSearch?.taken.delete(vehicleId)) offerWhatIsLeft(session);
+}
+
+function offerWhatIsLeft(session: CallSession): void {
+  const search = stateOf(session).lastSearch;
+  if (!search) return;
+  const left = search.options
+    .filter((car) => !search.taken.has(car.vehicleId))
+    .map((car) => `${car.name}, ${spokenCedis(car.dailyRate)} a day, ${spokenCedis(car.totalToPay)} in total`);
+  session.facts.onlyCarsLeftToOffer = `${left.length > 0 ? left.join(', or ') : 'none'}, for ${spokenDateTime(search.start)} to ${spokenDateTime(search.end)}`;
 }
 
 const isoDate = z.string().refine((v) => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(v) && !Number.isNaN(Date.parse(v)));
@@ -107,15 +136,59 @@ const referenceKey = (ref: string) => ref.replace(/[^a-z0-9]/gi, '').toUpperCase
 
 const PLACEHOLDER_PHONE = /(?:1234567|0000000|1111111|2222222|9999999)$/;
 
-function userTurnCount(session: CallSession): number {
-  return session.history.filter((m) => m.role === 'user').length;
+function saidPhones(content: string): string[] {
+  const phones = phonesIn(content);
+  if (phones.length > 0) return phones;
+  const whole = toE164(digitsIn(content));
+  return whole ? [whole] : [];
 }
 
+function intendedPhone(session: CallSession, fromModel: string | undefined, agreement: PhoneAgreement): string | null {
+  const phone = toE164(fromModel ?? session.facts.customerPhone ?? session.facts.callerPhone ?? '');
+  const known = [session.facts.customerPhone, session.facts.callerPhone].some((value) => phone !== null && toE164(value ?? '') === phone);
+  const { asked, agreed, rejected } = agreement;
+  if (known || (phone && (phone === agreed || phone === asked))) return phone;
+  const said = session.history.flatMap((m) => (m.role === 'user' ? saidPhones(m.content) : []));
+  if (phone && said.includes(phone) && !rejected.has(phone)) return phone;
+  if (agreed) return agreed;
+  const last = said.at(-1);
+  return last !== undefined && !rejected.has(last) ? last : phone;
+}
+
+function userReplies(session: CallSession): string[] {
+  return session.history.flatMap((m) => (m.role === 'user' ? [m.content] : []));
+}
+
+const NEEDS_REFERENCE = 'Error: for another phone number I also need the booking reference. Ask the caller for it.';
 const INVALID_STATUS_PHONE = 'Error: that phone number is not valid. Ask the caller to say it again.';
 
 function describeOption(option: CarOption, index: number): string {
   const place = option.location ? `, in ${option.location}` : '';
-  return `Option ${index + 1}: ${option.name}, ${option.transmission}, ${option.dailyRate} cedis a day, ${option.totalAmount} cedis in total${place}.`;
+  return `Option ${index + 1}: ${option.name}, ${option.transmission}${place}, ${spokenCedis(option.dailyRate)} a day, ${spokenCedis(option.totalToPay)} in total to pay.`;
+}
+
+function whereTheyAre(options: CarOption[], area: string | undefined): string[] {
+  const asked = area?.trim();
+  if (!asked) return [];
+  const inArea = options.filter((car) => car.location?.toLowerCase().includes(asked.toLowerCase()));
+  const elsewhere = options.length - inArea.length;
+  if (elsewhere === 0) return [];
+  if (inArea.length === 0) return [`None of them is in ${asked}; they are all elsewhere in Accra.`];
+  const names = inArea.map((car) => car.name).join(', ');
+  return [
+    `Only ${inArea.length} ${inArea.length === 1 ? 'is' : 'are'} in ${asked}: ${names}. The other ${elsewhere} ${elsewhere === 1 ? 'is' : 'are'} elsewhere in Accra.`,
+  ];
+}
+
+function priceDifferences(options: CarOption[]): string[] {
+  const offered = options.slice(0, 3);
+  const cheapest = offered.reduce((best, car) => (car.dailyRate < best.dailyRate ? car : best));
+  return offered
+    .filter((car) => car.dailyRate > cheapest.dailyRate && car.totalToPay > cheapest.totalToPay)
+    .map(
+      (car) =>
+        `${car.name} costs ${spokenCedis(car.dailyRate - cheapest.dailyRate)} a day more than ${cheapest.name}, ${spokenCedis(car.totalToPay - cheapest.totalToPay)} more in total.`,
+    );
 }
 
 export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): ToolRegistry {
@@ -136,7 +209,7 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
           required: ['start', 'end'],
         },
       },
-      run: async (args, session) => {
+      run: async (args, session, ctx) => {
         const parsed = searchArgs.safeParse(args);
         if (!parsed.success) {
           return 'Error: start and end must be ISO 8601 times like 2026-12-11T10:00:00Z; transmission is automatic or manual.';
@@ -150,6 +223,7 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
           ...(q.transmission ? { transmission: q.transmission } : {}),
           ...(q.maxDailyRate !== undefined ? { maxDailyRate: q.maxDailyRate } : {}),
         });
+        if (ctx?.signal.aborted) return 'Not used: the caller spoke before this search finished.';
         if (!result.ok) return `Error: ${result.message ?? `the search failed (${result.code}).`}`;
         owner?.onDemoEvent?.({
           ownerTarget: session.facts.ownerTarget,
@@ -157,10 +231,18 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
           detail: `Searched fleet${q.area ? ` (${q.area})` : ' (all Accra)'}: ${result.value.length} car${result.value.length === 1 ? '' : 's'} free`,
           ms: Date.now() - startedAt,
         });
-        stateOf(session).lastSearch = { start: q.start, end: q.end, options: result.value };
+        stateOf(session).lastSearch = { start: q.start, end: q.end, options: result.value, taken: new Set() };
+        delete session.facts.onlyCarsLeftToOffer;
         if (result.value.length === 0) return 'No free cars for those dates and filters.';
         const count = result.value.length === 1 ? '1 free car.' : `${result.value.length} free cars.`;
-        return [count, ...result.value.map(describeOption)].join(' ');
+        return [
+          `${spokenDateTime(q.start)} to ${spokenDateTime(q.end)}: ${count}`,
+          ...whereTheyAre(result.value, q.area),
+          ...result.value.map(describeOption),
+          'Totals to pay include insurance and fees.',
+          ...priceDifferences(result.value),
+          'Speech to text can mishear car names: if the caller asked for something that sounds like one of these, such as real for Rio, taxi for Tucson or are four for RAV4, they mean that car.',
+        ].join(' ');
       },
     },
 
@@ -199,11 +281,13 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
           }
         }
         if (!car) return `Error: there is no option ${parsed.data.option}. Choose 1 to ${search.options.length}.`;
-        const userTurns = userTurnCount(session);
+        const replies = userReplies(session);
+        const userTurns = replies.length;
         if (state.missingPhoneAtUserTurns !== undefined && state.missingPhoneAtUserTurns === userTurns) {
           return 'Error: stop and ask the caller for their mobile number first. Wait for their reply before calling create_hold again.';
         }
-        const phone = toE164(parsed.data.customerPhone ?? session.facts.customerPhone ?? session.facts.callerPhone ?? '');
+        const agreement = phoneAgreement(session.history);
+        const phone = intendedPhone(session, parsed.data.customerPhone, agreement);
         if (!phone) {
           state.missingPhoneAtUserTurns = userTurns;
           return "Error: I need the caller's mobile number to text the payment link. Ask for it and wait for their reply.";
@@ -213,6 +297,21 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
           return 'Error: that looks like a placeholder number. Stop and ask the caller for their real mobile number before trying again.';
         }
         delete state.missingPhoneAtUserTurns;
+        const known = [session.facts.customerPhone, session.facts.callerPhone].some((value) => toE164(value ?? '') === phone);
+        const asked = state.unconfirmedPhone;
+        const repliesSince = asked?.phone === phone ? replies.slice(asked.userTurns) : [];
+        const turnedDown = agreement.rejected.has(phone) || repliesSince.some((reply) => turnsDown(reply, phone));
+        const readAnother = [agreement.asked, agreement.agreed].some((other) => other !== undefined && other !== phone);
+        const askedEarlier = repliesSince.length > 0 && !turnedDown && !readAnother;
+        if (!known && !askedEarlier && agreement.agreed !== phone) {
+          if (asked?.phone !== phone || turnedDown) state.unconfirmedPhone = { phone, userTurns };
+          const digits = phone.startsWith('+233') ? Array.from(`0${phone.slice(-9)}`).join(' ') : phone;
+          if (turnedDown) {
+            return `Not held yet: the caller did not agree to ${digits}. Ask for the right number, read it back and wait for their yes before calling create_hold again.`;
+          }
+          return `Not held yet: nothing went wrong, the number just needs a yes first. Read ${digits} back to the caller, ask if it is right and wait for their yes before calling create_hold again.`;
+        }
+        delete state.unconfirmedPhone;
 
         const result = await backend.createHold({
           vehicleId: car.vehicleId,
@@ -224,17 +323,23 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
           idempotencyKey: `${session.callSid}:${car.vehicleId}:${search.start}:${search.end}`,
         });
         if (!result.ok) {
-          if (result.code === 'unavailable') return 'That car was just taken by someone else. Offer the caller another option.';
+          if (result.code === 'unavailable') {
+            markTaken(session, car.vehicleId);
+            return 'That car was just taken by someone else. Offer the caller another option.';
+          }
           return `Error: ${result.message ?? `the hold failed (${result.code}).`}`;
         }
         state.hold = {
           bookingId: result.value.bookingId,
+          vehicleId: car.vehicleId,
           car: car.name,
           start: search.start,
           end: search.end,
           area: parsed.data.pickupArea.trim(),
         };
+        state.heldHere.add(result.value.bookingId);
         session.facts.heldCar = car.name;
+        markTaken(session, car.vehicleId);
         session.facts.customerName = parsed.data.customerName;
         session.facts.customerPhone = phone;
         owner?.onCallerKnown?.({
@@ -246,9 +351,9 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
         owner?.onDemoEvent?.({
           ownerTarget: session.facts.ownerTarget,
           step: 'hold',
-          detail: `Held ${car.name} for 30 min (GHS ${result.value.totalAmount})`,
+          detail: `Held ${car.name} for 30 min (GHS ${result.value.totalToPay.toFixed(2)})`,
         });
-        return `Held the ${car.name} for 30 minutes, ${result.value.totalAmount} cedis in total. Next, the owner must confirm the car is free.`;
+        return `Held the ${car.name} for 30 minutes, ${spokenCedis(result.value.totalToPay)} in total to pay, insurance and fees included. Next, the owner must confirm the car is free.`;
       },
     },
 
@@ -264,6 +369,7 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
         if (!state.ownerYes.has(state.hold.bookingId)) return 'Not sent: the owner has not confirmed the car yet.';
         const result = await backend.paymentLink(state.hold.bookingId);
         if (result.ok) {
+          state.linkSent.add(state.hold.bookingId);
           let reference: string | undefined;
           const lookupPhone = toE164(session.facts.customerPhone ?? session.facts.callerPhone ?? '');
           if (lookupPhone) {
@@ -292,13 +398,23 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
             step: 'payment_link',
             detail: `Paystack test checkout link ready for ${state.hold.car}${reference ? ` (${reference})` : ''}`,
           });
+          const sentTo = `Payment link sent by text message to the caller${lookupPhone ? `, to the number ending in ${spokenDigits(lookupPhone.slice(-3))}` : ''}.`;
           return reference
-            ? `Payment link sent by text message to the caller. Booking reference is ${reference}. Tell the caller their booking reference.`
-            : 'Payment link sent by text message to the caller.';
+            ? `${sentTo} Booking reference is ${reference}, said as ${spokenReference(reference)}. Tell the caller their booking reference.`
+            : sentTo;
         }
         if (result.code === 'owner_not_confirmed') return 'Not sent: the owner has not confirmed the car yet.';
         return `Error: ${result.message ?? `the payment link failed (${result.code}).`}`;
       },
+    },
+
+    cancel_hold: {
+      spec: {
+        name: 'cancel_hold',
+        description: 'Cancel the car held on this call when the caller no longer wants it. Stops the owner request and the payment link.',
+        parameters: { type: 'object', properties: {} },
+      },
+      run: (_args, session) => cancelHold(backend, owner, session),
     },
 
     get_booking_status: {
@@ -323,25 +439,27 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
         const own = toE164(session.facts.callerPhone ?? '');
         const verified = toE164(session.facts.customerPhone ?? '');
         let phone: string | null;
-        let reference: string | undefined;
+        const reference = referenceKey(parsed.data.reference ?? '');
         if (parsed.data.phone !== undefined) {
           phone = toE164(parsed.data.phone);
           if (!phone) return INVALID_STATUS_PHONE;
-          if (phone !== own && phone !== verified) {
-            reference = referenceKey(parsed.data.reference ?? '');
-            if (!reference) return 'Error: for another phone number I also need the booking reference. Ask the caller for it.';
-          }
+          if (phone !== own && phone !== verified && !reference) return NEEDS_REFERENCE;
         } else {
           phone = own ?? verified;
           if (!phone) return 'Error: I need the phone number used for the booking. Ask the caller for it.';
         }
         const result = await backend.bookingsByPhone(phone);
         if (!result.ok) return `Error: ${result.message ?? `the lookup failed (${result.code}).`}`;
-        const bookings = reference === undefined ? result.value : result.value.filter((b) => referenceKey(b.displayId) === reference);
+        const { heldHere } = stateOf(session);
+        const remembered = referenceKey(session.facts.bookingReference ?? '');
+        const bookings = result.value.filter((b) => {
+          if (phone === own) return true;
+          const key = referenceKey(b.displayId);
+          return reference ? key === reference : heldHere.has(b.bookingId) || (remembered !== '' && key === remembered);
+        });
         if (bookings.length === 0) {
-          return reference === undefined
-            ? 'No bookings found for this phone number.'
-            : 'No booking with that reference for this phone number.';
+          if (phone === own) return 'No bookings found for this phone number.';
+          return reference ? 'No booking with that reference for this phone number.' : NEEDS_REFERENCE;
         }
         return bookings
           .slice(0, 3)
@@ -355,9 +473,36 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
   };
   if (owner) {
     tools.confirm_with_owner = confirmWithOwner(owner, backend);
-    tools.schedule_callback = scheduleCallback(owner);
+    tools.schedule_callback = scheduleCallback(owner, backend);
   }
   return tools;
+}
+
+async function cancelHold(backend: RenterBackend, owner: RenterOwnerLink | undefined, session: CallSession): Promise<string> {
+  const state = stateOf(session);
+  const hold = state.hold;
+  if (!hold) {
+    return state.cancelledCar === undefined
+      ? 'Nothing is held on this call. An unpaid hold ends by itself after thirty minutes, and this line cannot cancel a paid booking.'
+      : `The hold on the ${state.cancelledCar} is already cancelled. Tell the caller.`;
+  }
+  let result = await backend.cancelHold(hold.bookingId).catch(() => null);
+  result ??= await backend.cancelHold(hold.bookingId).catch(() => null);
+  if (result && !result.ok && result.code === 'already_paid') {
+    return 'Not cancelled: that booking is already paid, and this line cannot cancel a paid booking. Tell the caller plainly.';
+  }
+  owner?.coordinator.cancel(hold.bookingId);
+  const leaveLink = state.linkSent.has(hold.bookingId) ? ' Tell them not to pay the link they were sent.' : '';
+  if (!result?.ok) {
+    return `Not confirmed: a system problem stopped the cancellation being saved. Say the hold on the ${hold.car} ends by itself within thirty minutes and nothing is charged.${leaveLink}`;
+  }
+  owner?.onDemoEvent?.({ ownerTarget: session.facts.ownerTarget, step: 'cancelled', detail: `Cancelled the hold on ${hold.car}` });
+  state.cancelledCar = hold.car;
+  delete state.hold;
+  delete session.facts.heldCar;
+  if (state.linkSent.has(hold.bookingId)) delete session.facts.bookingReference;
+  putBackOnOffer(session, hold.vehicleId);
+  return `Cancelled the hold on the ${hold.car}. Nothing was charged.${leaveLink} Tell the caller it is cancelled, then ask if they need anything else.`;
 }
 
 function describeOwnerResult(car: string, result: WaitResult): string {
@@ -367,7 +512,8 @@ function describeOwnerResult(car: string, result: WaitResult): string {
   if (result.outcome === 'not_recorded') {
     return 'The owner answered, but I could not save the answer because of a system problem. Apologise, and offer another option from the search or to try again later.';
   }
-  if (result.outcome === 'yes') return `The owner confirmed the ${car} is free. Now call send_payment_link.`;
+  if (result.outcome === 'yes')
+    return `The owner confirmed the ${car} is free. Now call send_payment_link, without asking the caller again.`;
   if (result.outcome === 'no') {
     const until = result.busyUntil ? ` It is busy until ${spokenDateTime(result.busyUntil)}.` : '';
     return `The owner said the ${car} is not free.${until} Offer another option from the search.`;
@@ -391,6 +537,9 @@ function confirmWithOwner(owner: RenterOwnerLink, backend: RenterBackend): ToolR
         if (!ctx?.signal.aborted) ctx?.say(text);
       };
       say(LET_ME_CHECK);
+      if (ctx) await session.playback.finished(ctx.signal);
+      if (ctx?.signal.aborted) return 'Not called: the call dropped before the owner was called.';
+      if (session.queuedPrompt !== undefined && wantsOut(session.queuedPrompt)) return NOT_CALLED_CALLER_SPOKE;
       const progress = setInterval(() => {
         if (ctx?.signal.aborted) clearInterval(progress);
         else say(STILL_WAITING);
@@ -402,7 +551,12 @@ function confirmWithOwner(owner: RenterOwnerLink, backend: RenterBackend): ToolR
           detail: `Calling car owner to confirm ${hold.car}`,
         });
         const startedAt = Date.now();
-        const result = await owner.coordinator.requestOwnerAnswer({
+        const askedToStop = new Promise<'stop'>((resolve) => {
+          session.onQueuedPrompt = (text) => {
+            if (wantsOut(text)) resolve('stop');
+          };
+        });
+        const answer = owner.coordinator.requestOwnerAnswer({
           bookingId: hold.bookingId,
           renterCallSid: session.callSid,
           ownerTarget: owner.targetFor(session),
@@ -411,6 +565,11 @@ function confirmWithOwner(owner: RenterOwnerLink, backend: RenterBackend): ToolR
           end: hold.end,
           area: hold.area,
         });
+        const result = await Promise.race([answer, askedToStop]);
+        if (result === 'stop') {
+          owner.coordinator.holdBackLink(hold.bookingId);
+          return STOPPED_WAITING;
+        }
         owner.onDemoEvent?.({
           ownerTarget: session.facts.ownerTarget,
           step: `owner_${result.outcome}`,
@@ -424,22 +583,37 @@ function confirmWithOwner(owner: RenterOwnerLink, backend: RenterBackend): ToolR
         });
         if (result.outcome === 'yes') state.ownerYes.add(hold.bookingId);
         if (result.outcome === 'no_answer') {
+          if (session.queuedPrompt !== undefined) {
+            state.ownerSilent.add(hold.bookingId);
+            return OWNER_SILENT_CALLER_SPOKE;
+          }
           const linkExpiresAt = await textOwnerLink(backend, hold.bookingId);
           if (linkExpiresAt !== undefined) {
             state.ownerLinkExpiresAt.set(hold.bookingId, linkExpiresAt);
             return OWNER_LINK_SENT;
           }
         }
-        return describeOwnerResult(hold.car, result);
+        const described = describeOwnerResult(hold.car, result);
+        return session.queuedPrompt === undefined ? described : `${described} ${CALLER_SPOKE}`;
       } finally {
+        session.onQueuedPrompt = undefined;
         clearInterval(progress);
       }
     },
   };
 }
 
+const CALLER_SPOKE =
+  'The caller spoke while you waited; answer that first. If they want to cancel, call cancel_hold. If they want to change something, do not send the payment link.';
+const NOT_CALLED_CALLER_SPOKE =
+  'The owner was not called. The caller spoke: deal with that first. If they want to cancel, call cancel_hold. If they want to go on, call confirm_with_owner again.';
+const STOPPED_WAITING =
+  'The owner has not answered yet and is still being called. The caller spoke: deal with that first. If they want to cancel, call cancel_hold. If they want to keep waiting, call confirm_with_owner again.';
+const OWNER_SILENT_CALLER_SPOKE =
+  'The owner did not answer. The caller spoke while you waited: deal with that first. If they want to cancel, call cancel_hold. Otherwise offer two choices: pick another car now, or hang up and get a call back as soon as the owner answers (call schedule_callback).';
 const OWNER_LINK_SENT =
   'The owner did not answer, so I texted them a link to confirm. Offer the caller two choices: pick another car now, or hang up and get a call back as soon as the owner answers (call schedule_callback).';
+const OWNER_NOT_TEXTED = 'Error: I could not text the owner, so a call back is not possible. Offer another car.';
 const CALLBACK_NEEDS_LINK = 'Error: a call back is only possible after the owner was texted a link.';
 
 async function textOwnerLink(backend: RenterBackend, bookingId: string): Promise<string | undefined> {
@@ -457,24 +631,28 @@ function callbackTarget(session: CallSession): string | null {
   return toE164(raw);
 }
 
-function scheduleCallback(owner: RenterOwnerLink): ToolRegistry[string] {
+function scheduleCallback(owner: RenterOwnerLink, backend: RenterBackend): ToolRegistry[string] {
   return {
     spec: {
       name: 'schedule_callback',
       description: 'After the owner was texted a link, book a call back to this caller for when the owner answers, then end the call.',
       parameters: { type: 'object', properties: {} },
     },
-    run: (_args, session) => Promise.resolve(bookCallback(owner, session)),
+    run: (_args, session) => bookCallback(owner, backend, session),
   };
 }
 
-function bookCallback(owner: RenterOwnerLink, session: CallSession): string {
+async function bookCallback(owner: RenterOwnerLink, backend: RenterBackend, session: CallSession): Promise<string> {
   const state = stateOf(session);
   const hold = state.hold;
-  const linkExpiresAt = hold ? state.ownerLinkExpiresAt.get(hold.bookingId) : undefined;
-  if (!hold || linkExpiresAt === undefined) return CALLBACK_NEEDS_LINK;
+  if (!hold) return CALLBACK_NEEDS_LINK;
+  const alreadySent = state.ownerLinkExpiresAt.get(hold.bookingId);
+  if (alreadySent === undefined && !state.ownerSilent.has(hold.bookingId)) return CALLBACK_NEEDS_LINK;
   const target = callbackTarget(session);
   if (!target) return "Error: I can't call this caller back; their number is unknown.";
+  const linkExpiresAt = alreadySent ?? (await textOwnerLink(backend, hold.bookingId));
+  if (linkExpiresAt === undefined) return OWNER_NOT_TEXTED;
+  state.ownerLinkExpiresAt.set(hold.bookingId, linkExpiresAt);
   const scheduled = owner.coordinator.scheduleCallback(hold.bookingId, target, linkExpiresAt);
   if (scheduled === 'unknown') return 'Error: that request is no longer open. Offer another car.';
   if (scheduled === 'answered_yes') {

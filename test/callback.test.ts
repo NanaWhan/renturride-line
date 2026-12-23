@@ -111,7 +111,7 @@ describe('POST /backend/owner-answer', () => {
     expect(order).toEqual(['link:b1', 'call:+233244123456:b1']);
     const twiml = await callbackTwiml(app, 'b1');
     expect(twiml.body).toContain(
-      'welcomeGreeting="Hi, it&apos;s the RentUrRide AI assistant. Good news, the owner confirmed your Toyota Corolla 2019. I&apos;ve texted you the payment link.',
+      'welcomeGreeting="Hi, it&apos;s the RentUrRide AI assistant. This call is recorded. Good news, the owner confirmed your Toyota Corolla 2019. I&apos;ve texted you the payment link.',
     );
     expect(twiml.body).toContain('<Parameter name="role" value="renter"/>');
     expect(twiml.body).toContain('<Parameter name="callerPhone" value="+233244123456"/>');

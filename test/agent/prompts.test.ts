@@ -6,7 +6,7 @@ describe('systemPromptFor', () => {
 
   it('renterPromptStatesTodayAndRules', () => {
     const prompt = systemPromptFor('renter', now);
-    expect(prompt).toContain('Today is Monday 7 December 2026, 09:15 Ghana time (UTC).');
+    expect(prompt).toContain('Today is Monday 7 December 2026, nine fifteen AM Ghana time (UTC).');
     expect(prompt).toContain('AI assistant');
     expect(prompt).toMatch(/read the exact dates and times back/i);
     expect(prompt).toMatch(/never invent/i);
@@ -41,7 +41,7 @@ describe('systemPromptFor', () => {
   it('renterPromptSearchesStraightAwayWhenTheFirstMessageHasEverything', () => {
     const prompt = systemPromptFor('renter', now);
     expect(prompt).toContain(
-      "If the caller's first message already gives the pickup and return days, times and area, call search_cars straight away, before saying anything else. A day with no year means the next one from today.",
+      "If the caller's first message already gives the pickup and return days and times, call search_cars straight away, before saying anything else. A day with no year means the next one from today.",
     );
     expect(prompt).toContain('call search_cars before asking about budget or gearbox');
   });
@@ -71,9 +71,63 @@ describe('systemPromptFor', () => {
     expect(prompt).toMatch(/helpful local concierge/i);
     expect(prompt).toMatch(/respond to the caller's latest question or request first/i);
     expect(prompt).toMatch(/drop your previous question immediately/i);
-    expect(prompt).toMatch(/tomorrow at ten AM to the next day at ten AM UTC/i);
+    expect(prompt).toMatch(/tomorrow at ten AM to the next day at ten AM with/i);
     expect(prompt).toMatch(/US dollar equivalent/i);
     expect(prompt).toMatch(/Ghana mobile numbers only/i);
     expect(prompt).toMatch(/demo web page/i);
+  });
+
+  it('renterPromptReadsAKnownNumberByItsEndingAndNeverGuessesDigits', () => {
+    const prompt = systemPromptFor('renter', now);
+    expect(prompt).toMatch(/number ending/i);
+    expect(prompt).toMatch(/never guess other digits/i);
+  });
+
+  it('renterPromptStaysShortEnoughForTheFreeTokenLimits', () => {
+    expect(systemPromptFor('renter', now).length).toBeLessThan(3950);
+  });
+
+  it('renterPromptKeepsNotesPrivateAndSendsTheLinkWithoutAskingAgain', () => {
+    const prompt = systemPromptFor('renter', now);
+    expect(prompt).toMatch(/before any tool call say only: let me check/i);
+    expect(prompt).toMatch(/as soon as the owner says yes, call send_payment_link without asking again/i);
+  });
+
+  it('renterPromptConfirmsTheDatesOnceAndLeavesPriceSumsToTheSearch', () => {
+    const prompt = systemPromptFor('renter', now);
+    expect(prompt).toMatch(/never ask about the dates again/i);
+    expect(prompt).toMatch(/call create_hold at once/i);
+    expect(prompt).toMatch(/price differences only as the search gave them/i);
+  });
+
+  it('renterPromptQuotesTheFullPriceAndSaysThousandsInFull', () => {
+    const prompt = systemPromptFor('renter', now);
+    expect(prompt).toMatch(/daily prices with the total to pay/i);
+    expect(prompt).toMatch(/totals include insurance and fees/i);
+    expect(prompt).toMatch(/one thousand five hundred, never fifteen hundred/i);
+  });
+
+  it('renterPromptCancelsWithTheToolAndSaysTheNameBack', () => {
+    const prompt = systemPromptFor('renter', now);
+    expect(prompt).toMatch(/to cancel, call cancel_hold at once/i);
+    expect(prompt).toMatch(/say the name back/i);
+    expect(prompt).toMatch(/spell it/i);
+  });
+
+  it('renterPromptNeverHoldsUpASearchForTheArea', () => {
+    const prompt = systemPromptFor('renter', now);
+    expect(prompt).toContain('With no area given, search all of Accra without asking.');
+    expect(prompt).not.toMatch(/times and area/);
+  });
+
+  it('renterPromptNamesCarsAndPricesAfterASearch', () => {
+    expect(systemPromptFor('renter', now)).toMatch(/after a search, always say the car names and daily prices/i);
+  });
+
+  it('renterPromptListsTheComingDaysSoTheModelNeverWorksOutDates', () => {
+    const prompt = systemPromptFor('renter', new Date('2026-12-28T23:30:00Z'));
+    expect(prompt).toContain(
+      'Coming days: Tuesday 29 December 2026-12-29, Wednesday 30 December 2026-12-30, Thursday 31 December 2026-12-31, Friday 1 January 2027-01-01, Saturday 2 January 2027-01-02, Sunday 3 January 2027-01-03, Monday 4 January 2027-01-04.',
+    );
   });
 });

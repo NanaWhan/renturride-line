@@ -1,4 +1,7 @@
 import type { ChatMessage } from '../llm/types.js';
+import { toE164 } from '../phone.js';
+import { spokenDigits } from '../speech.js';
+import { Playback } from './playback.js';
 import { FILLER, STILL_WORKING } from './runner.js';
 
 export type CallRole = 'renter' | 'owner';
@@ -12,6 +15,12 @@ const KEPT_USER_TURNS = 14;
 
 export const HOLD_ON = "I'm still waiting for the owner, I'll be right with you. ";
 
+const WANTS_OUT = /\b(?:cancel|never ?mind|forget (?:it|that|about)|stop)\b/i;
+
+export function wantsOut(text: string): boolean {
+  return WANTS_OUT.test(text);
+}
+
 export class CallSession {
   history: ChatMessage[] = [];
   facts: Record<string, string> = {};
@@ -20,6 +29,8 @@ export class CallSession {
   endRequested = false;
   toolHoldingTurn = false;
   queuedPrompt: string | undefined;
+  onQueuedPrompt: ((text: string) => void) | undefined;
+  readonly playback = new Playback();
   private controller: AbortController | null = null;
 
   constructor(
@@ -44,13 +55,19 @@ export class CallSession {
     const messages: ChatMessage[] = [{ role: 'system', content: system }];
     const facts = Object.entries(this.facts);
     if (facts.length > 0) {
-      const known = facts.map(([k, v]) => `${k}: ${k === 'callerPhone' || k === 'customerPhone' ? 'known' : v}`);
+      const known = facts.map(([k, v]) => `${k}: ${k === 'callerPhone' || k === 'customerPhone' ? describePhone(v) : v}`);
       messages.push({ role: 'system', content: `Known so far: ${known.join('; ')}.` });
     }
     const userIndexes = this.history.flatMap((m, i) => (m.role === 'user' ? [i] : []));
     const start = userIndexes.length > KEPT_USER_TURNS ? (userIndexes[userIndexes.length - KEPT_USER_TURNS] ?? 0) : 0;
     return messages.concat(withoutDanglingToolCalls(this.history.slice(start)));
   }
+}
+
+function describePhone(raw: string): string {
+  if (raw.startsWith('client:')) return 'none, this is a web call';
+  const phone = toE164(raw);
+  return phone ? `number ending in ${spokenDigits(phone.slice(-3))}` : 'none';
 }
 
 function withoutDanglingToolCalls(history: ChatMessage[]): ChatMessage[] {

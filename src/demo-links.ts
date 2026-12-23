@@ -21,6 +21,12 @@ export interface DemoCallerMemory {
 
 const DEFAULT_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_EVENTS_PER_PAIR = 30;
+const MAX_CAPTION_LENGTH = 600;
+
+export function captionText(text: string): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  return clean.length > MAX_CAPTION_LENGTH ? `${clean.slice(0, MAX_CAPTION_LENGTH - 1)}…` : clean;
+}
 
 export class DemoLinkStore {
   private readonly links = new Map<string, DemoPaymentLink>();

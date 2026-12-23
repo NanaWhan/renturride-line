@@ -10,6 +10,7 @@ function fakeCoordinator(status: ResolveResult['status'] = 'recorded') {
       resolved.push({ bookingId, result });
       return { status };
     },
+    ownerSaidNo: () => undefined,
   };
   return { coordinator, resolved };
 }
@@ -42,7 +43,7 @@ describe('owner greeting', () => {
     expect(
       ownerGreeting({ car: 'Toyota Corolla 2019', start: '2026-12-11T10:00:00Z', end: '2026-12-13T18:00:00Z', area: 'East Legon' }),
     ).toBe(
-      "Hi, this is the RentUrRide assistant, an AI. A customer wants your Toyota Corolla 2019 from Friday 11 December 10:00 to Sunday 13 December 18:00, pickup East Legon. Press 1 if it's free, 2 if not.",
+      "Hi, this is the RentUrRide assistant, an AI. This call is recorded. A customer wants your Toyota Corolla 2019 from Friday 11 December at ten AM to Sunday 13 December at six PM, pickup East Legon. Press 1 if it's free, 2 if not.",
     );
   });
 });

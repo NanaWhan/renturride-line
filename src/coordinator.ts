@@ -44,8 +44,11 @@ interface Entry {
   settled: WaitResult | undefined;
   answered: 'yes' | 'no' | undefined;
   renterGone: boolean;
+  saidNo: boolean;
   noAnswerRecorded: boolean;
   final: boolean;
+  cancelled: boolean;
+  linkHeldBack: boolean;
   callback: Callback | undefined;
   timer: ReturnType<typeof setTimeout> | undefined;
   expiryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -74,7 +77,11 @@ export class Coordinator {
 
   requestOwnerAnswer(request: OwnerRequest, timeoutMs = DEFAULT_OWNER_TIMEOUT_MS): Promise<WaitResult> {
     const existing = this.entries.get(request.bookingId);
-    if (existing) return existing.waiting;
+    if (existing) {
+      existing.linkHeldBack = false;
+      if (!existing.settled) existing.renterGone = false;
+      return existing.waiting;
+    }
 
     let settleWaiting: (result: WaitResult) => void = () => undefined;
     const waiting = new Promise<WaitResult>((resolve) => (settleWaiting = resolve));
@@ -90,8 +97,11 @@ export class Coordinator {
         settleWaiting(result);
       },
       renterGone: false,
+      saidNo: false,
       noAnswerRecorded: false,
       final: false,
+      cancelled: false,
+      linkHeldBack: false,
       callback: undefined,
       timer: undefined,
       expiryTimer: undefined,
@@ -99,6 +109,10 @@ export class Coordinator {
     this.entries.set(request.bookingId, entry);
 
     entry.timer = setTimeout(() => {
+      if (entry.saidNo) {
+        entry.settle({ outcome: 'no' });
+        return;
+      }
       entry.settle({ outcome: 'no_answer' });
       void this.resolve(request.bookingId, { outcome: 'no_answer' });
     }, timeoutMs);
@@ -123,10 +137,21 @@ export class Coordinator {
     return waiting;
   }
 
-  async resolve(bookingId: string, result: OwnerResult): Promise<ResolveResult> {
+  ownerSaidNo(bookingId: string): void {
+    const entry = this.entries.get(bookingId);
+    if (entry) entry.saidNo = true;
+  }
+
+  async resolve(bookingId: string, answer: OwnerResult): Promise<ResolveResult> {
     const entry = this.entries.get(bookingId);
     if (!entry) return { status: 'unknown' };
+    if (entry.cancelled) return { status: 'moved_on' };
+    if (answer.outcome === 'yes' && entry.settled?.outcome === 'no') {
+      await this.resolve(bookingId, { outcome: 'no' });
+      return { status: 'moved_on' };
+    }
     if (entry.final) return { status: 'duplicate' };
+    const result: OwnerResult = answer.outcome === 'no_answer' && entry.saidNo ? { outcome: 'no' } : answer;
     if (result.outcome === 'no_answer' && entry.noAnswerRecorded) {
       entry.settle(result);
       return { status: 'duplicate' };
@@ -181,7 +206,7 @@ export class Coordinator {
           this.clearExpiryTimer(entry);
           await this.callBackRenter(bookingId, entry.callback, result.outcome);
         }
-      } else if (result.outcome === 'yes') {
+      } else if (result.outcome === 'yes' && !entry.linkHeldBack) {
         await this.sendLinkDirectly(bookingId);
       }
     }
@@ -190,7 +215,7 @@ export class Coordinator {
 
   scheduleCallback(bookingId: string, target: string, linkExpiresAt?: string): ScheduleCallbackResult {
     const entry = this.entries.get(bookingId);
-    if (!entry) return 'unknown';
+    if (!entry || entry.cancelled) return 'unknown';
     if (entry.final && entry.answered) return `answered_${entry.answered}`;
     if (!entry.callback) {
       entry.callback = { target, car: entry.request.car };
@@ -241,6 +266,21 @@ export class Coordinator {
     return this.callBackRenter(bookingId, callback, outcome);
   }
 
+  holdBackLink(bookingId: string): void {
+    const entry = this.entries.get(bookingId);
+    if (entry) entry.linkHeldBack = true;
+  }
+
+  cancel(bookingId: string): void {
+    const entry = this.entries.get(bookingId);
+    if (!entry) return;
+    entry.cancelled = true;
+    entry.final = true;
+    entry.callback = undefined;
+    this.clearExpiryTimer(entry);
+    entry.settle({ outcome: 'hold_gone' });
+  }
+
   onRenterHangup(renterCallSid: string): void {
     for (const entry of this.entries.values()) {
       if (entry.request.renterCallSid === renterCallSid) entry.renterGone = true;
@@ -248,7 +288,8 @@ export class Coordinator {
   }
 
   ownerRequest(bookingId: string): OwnerRequest | undefined {
-    return this.entries.get(bookingId)?.request;
+    const entry = this.entries.get(bookingId);
+    return entry?.cancelled ? undefined : entry?.request;
   }
 
   bookingForOwnerCall(callSid: string): string | undefined {
