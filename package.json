@@ -19,7 +19,8 @@
     "format:check": "prettier --check .",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "chat": "tsx scripts/chat.ts"
+    "chat": "tsx scripts/chat.ts",
+    "preview:demo": "tsx scripts/preview-demo.ts"
   },
   "dependencies": {
     "@fastify/formbody": "^8.0.2",

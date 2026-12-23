@@ -77,12 +77,16 @@ describe('server', async () => {
   it('includes Accra demo areas, barge-in cue, telemetry and payment link panel on /demo', async () => {
     const res = await app.inject({ method: 'GET', url: '/demo' });
     expect(res.statusCode).toBe(200);
-    expect(res.body).toContain('East Legon, Airport Residential, Osu, and Tema');
+    expect(res.body.replace(/\s+/g, ' ')).toContain('East Legon, Airport Residential, Osu, and Tema');
     expect(res.body).toContain('Try saying:');
     expect(res.body).toContain('interrupt the assistant mid-sentence');
     expect(res.body).toContain('id="payment-panel"');
     expect(res.body).toContain('id="telemetry-panel"');
-    expect(res.body).toContain('id="scene-stage"');
+    expect(res.body).toContain('id="renter-phone"');
+    expect(res.body).toContain('id="owner-phone"');
+    expect(res.body).not.toContain('demo-3d');
+
+    expect(res.body).toMatch(/\.thread > \* \{\s*flex-shrink: 0;/);
 
     const traversal = await app.inject({ method: 'GET', url: '/demo-3d/../demo.html' });
     expect(traversal.statusCode).toBe(404);
