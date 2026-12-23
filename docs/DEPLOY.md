@@ -20,7 +20,8 @@ All settings are environment variables, checked at startup (`src/config.ts`). Se
 | `PUBLIC_HOST` | secret or env | Host Twilio reaches, no scheme, e.g. `renturride-line.fly.dev` |
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_NUMBER` | secret | Account and the voice number |
 | `TWILIO_API_KEY`, `TWILIO_API_SECRET`, `TWILIO_TWIML_APP_SID` | secret | Browser demo tokens; without them `/token` returns 503 |
-| `GROQ_API_KEY`, `GROQ_MODEL`, `GEMINI_API_KEY`, `GEMINI_MODEL` | secret / env | Model providers (free tiers) |
+| `GROQ_API_KEY`, `GROQ_MODEL`, `GEMINI_API_KEY`, `GEMINI_MODEL` | secret / env | Backup models (free tiers) |
+| `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` | secret / env | Main model. Optional; without the key Gemini answers first |
 | `BACKEND_BASE_URL`, `VOICE_SERVICE_TOKEN`, `VOICE_CALLBACK_SECRET` | secret | Must match the backend's `VOICE_SERVICE_TOKEN` and `VOICE_CALLBACK_SECRET` |
 | `OWNER_TARGET_FOR_PHONE_CALLERS` | env | `simulated` for judges calling the number |
 | `CLIENT_IP_HEADER` | `fly.toml` | `fly-client-ip`, so the token limit counts real visitors, not Fly's proxy |

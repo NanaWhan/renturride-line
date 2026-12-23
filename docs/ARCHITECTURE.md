@@ -8,7 +8,7 @@ How one renter call moves through RentUrRide Line. File names are relative to th
 | --- | --- |
 | Twilio Voice and Conversation Relay | Phone network, speech to text, text to speech, keypad digits |
 | Voice service (this repo, Fly.io) | Webhooks, the WebSocket, the model loop, the tools, the owner coordination |
-| Groq and Gemini | The model. Groq is the main one, Gemini the backup |
+| OpenRouter, Gemini and Groq | The model. Claude Haiku 5.5 through OpenRouter is the main one, Gemini the first backup, Groq the second |
 | RentUrRide backend (separate .NET project, Fly.io) | Cars, holds, owner answers, payment links, SMS, Paystack |
 
 The voice service keeps no database. Call state lives in memory (`src/agent/session.ts`, `src/coordinator.ts`) and the backend holds everything that must survive.
@@ -16,16 +16,16 @@ The voice service keeps no database. Call state lives in memory (`src/agent/sess
 ## One call, step by step
 
 1. **Incoming call.** Twilio posts to `POST /voice/incoming` (`src/server.ts`). The service checks the `X-Twilio-Signature` header against the public URL and form fields (`src/twilio/verify.ts`). A bad signature gets 403.
-2. **Call limit.** `CallRateLimiter` (`src/guards.ts`) allows 5 calls per hour per caller number. Over the limit, the caller hears a short refusal and the call ends.
+2. **Call limit.** `CallRateLimiter` (`src/guards.ts`) allows 5 calls per hour per caller number. Browser demo calls are counted per open demo page instead, 20 per hour. Over the limit, the caller hears a short refusal and the call ends.
 3. **Wake-up.** `BackendWaker` sends a fire-and-forget `GET /health/ready` to the backend, at most once every 30 seconds, so a sleeping backend starts while the greeting plays.
-4. **TwiML.** The reply (`src/twilio/twiml.ts`) is `<Connect><ConversationRelay>` with the welcome greeting, `dtmfDetection`, `interruptible="any"`, `ignoreBackchannel` and `applicationReconnect`, plus a `role=renter` parameter. The greeting says it is an AI assistant.
+4. **TwiML.** The reply (`src/twilio/twiml.ts`) is `<Connect><ConversationRelay>` with the welcome greeting, `dtmfDetection`, `interruptible="any"`, `preemptible="true"`, `reportInputDuringAgentSpeech="any"`, `ignoreBackchannel` and `applicationReconnect`, plus a `role=renter` parameter. The greeting says it is an AI assistant and that the call is recorded. `<Start><Recording>` before it records both sides. The owner call and the call back do the same.
 5. **WebSocket.** Twilio opens `wss://<PUBLIC_HOST>/ws`. The upgrade is signature-checked too. `src/relay.ts` validates each message with zod: `setup`, `prompt`, `interrupt`, `dtmf`, `error`. Anything else is logged and dropped.
 6. **Setup.** The `setup` message creates a `CallSession` with the caller's number. A 10 minute timer starts; when it fires the assistant says goodbye and the call ends.
 7. **Prompt.** Each final `prompt` (the caller's words) starts a turn in `runTurn` (`src/agent/runner.ts`). A new turn aborts the old one. Partial prompts (`last: false`) are ignored.
 8. **Turn.** The model gets the system prompt, a "Known so far" line with call facts, and the last 6 caller turns. Text is streamed to Twilio as it arrives (`{type: "text", token, last: false}`), so speech starts before the reply is finished. The turn ends with an empty token and `last: true`.
 9. **Slow replies.** If nothing was spoken after 1.5 seconds, the assistant says "One moment." In a model round that follows a tool call, "Just a moment more." is spoken after 2.5 seconds without text.
 10. **Tool rounds.** The model can call tools (`src/tools/renter.ts`). Up to 4 rounds per turn; after that the caller hears an apology and is asked to repeat. Tool arguments are validated with zod, and a tool error goes back to the model as text so it can explain it.
-11. **Interruptions.** An `interrupt` message aborts the running turn and cuts the saved reply to what the caller heard before speaking.
+11. **Interruptions.** An `interrupt` message aborts the running turn and cuts the saved reply to what the caller heard before speaking. While the owner is being called, words the caller says are kept and given to the model together with the owner's answer, before it can send a payment link. If the line drops during a reply and comes back, the assistant says so and asks if the caller is still there.
 12. **Hang up.** When the socket closes, the turn is aborted and the coordinator marks the renter as gone.
 
 ## The renter's tools
@@ -35,23 +35,30 @@ The voice service keeps no database. Call state lives in memory (`src/agent/sess
 | `search_cars` | Free cars for the dates, from the backend search |
 | `create_hold` | Holds one option for 30 minutes. The idempotency key is the call id plus the car, so a retry does not double-hold |
 | `confirm_with_owner` | Asks the owner (see below). Speaks progress while it waits |
+| `cancel_hold` | Cancels the unpaid hold, stops the owner request and any payment link |
 | `send_payment_link` | Asks the backend to text the payment link. Refused unless the owner said yes in this call |
 | `get_booking_status` | The caller's latest 3 bookings, by phone number |
-| `schedule_callback` | Books a call back, only after the owner was texted a link |
+| `schedule_callback` | Books a call back after the owner did not answer. Needs the owner's text link, and sends it if that has not happened yet |
 
 ## Owner confirmation
 
-`confirm_with_owner` calls `Coordinator.requestOwnerAnswer` (`src/coordinator.ts`), which waits up to 30 seconds. The owner target is one of:
+`confirm_with_owner` calls `Coordinator.requestOwnerAnswer` (`src/coordinator.ts`), which waits up to 60 seconds. The owner target is one of:
 
 - `simulated`: the coordinator answers yes after 8 seconds. This is the default for phone callers (`OWNER_TARGET_FOR_PHONE_CALLERS`).
 - A phone number: `src/twilio/calls.ts` places a real call that rings for 25 seconds.
 - `client:owner-<pair>`: the owner panel of the same browser demo page.
 
-For a real call, Twilio fetches `POST /voice/owner?bookingId=...`, which returns Conversation Relay TwiML with `role=owner`. The owner hears the car, dates and pickup area and presses 1 (free) or 2 (not free). After 2 the assistant asks when the car is free again; a second 2 records "no". The owner can also answer by voice; then the model calls `record_owner_answer` (`src/tools/owner.ts`). Two unclear keys count as no answer.
+For a real call, Twilio fetches `POST /voice/owner?bookingId=...`, which returns Conversation Relay TwiML with `role=owner`. The owner hears the car, dates and pickup area and presses 1 (free) or 2 (not free). After 2 the assistant asks when the car is free again; a second 2 records "no", and so does silence or hanging up. The owner can also answer by voice; then the model calls `record_owner_answer` (`src/tools/owner.ts`). Two unclear keys count as no answer. Only a key can cut the owner's greeting short: speech during it is ignored, and the owner is asked again about 3 seconds after it ends.
 
 The answer goes to the backend (`owner-answer`, channel `call`). The backend records it, and on "no" blocks the car for the owner's dates. The renter's waiting tool call then returns: yes lets the agent send the payment link, no or no answer makes it offer another car.
 
 While waiting, the renter hears "Let me check with the owner. Stay on the line, it takes about a minute." and then "Still waiting for the owner." every 10 seconds.
+
+## Cancelling
+
+If the caller says something like "cancel" or "never mind" while the owner is being called, the wait ends at once and the model decides what to do with their words. `cancel_hold` asks the backend to release the hold (`POST /api/voice/holds/{id}/cancel`), which also closes any link the owner was sent. After that a late yes from the owner is told the request is closed, and nobody is texted. A paid booking cannot be cancelled on this line.
+
+If the payment link was already sent, the assistant asks the caller not to pay it. If they pay anyway, the backend books the car when it is still free and refunds when it is not.
 
 ## Owner did not answer
 
@@ -69,7 +76,7 @@ sequenceDiagram
   participant R as Renter
   participant T as Twilio
   participant V as Voice service
-  participant M as Groq / Gemini
+  participant M as Model
   participant B as RentUrRide backend
   participant O as Owner
   R->>T: calls the number
@@ -100,12 +107,13 @@ sequenceDiagram
 
 ## Model fallback
 
-`FallbackProvider` (`src/llm/fallback.ts`) wraps Groq and Gemini.
+`src/llm/provider.ts` builds the chain: Claude Haiku 5.5 through OpenRouter, then Gemini, then Groq. Each step is a `FallbackProvider` (`src/llm/fallback.ts`), so the free pair is itself the backup of the main model. Without `OPENROUTER_API_KEY` the chain is Gemini, then Groq.
 
-- Groq gets 4 seconds to produce its first event. On a timeout, a 5xx, a 429 or a network error, the same request goes to Gemini and the turn log records Gemini as the answering model.
-- Gemini gets 8 seconds for its first event. If it gives nothing, the turn fails with `BackupTimeoutError`, and the caller hears "Sorry, I'm having trouble right now. Could you say that again?"
-- If Groq is rate limited and Gemini answers 429 too, the caller hears that the assistant is very busy, and the call ends.
-- Once the first event arrives, the stream is not cut off.
+- The main model gets 2 seconds to produce its first event. On a timeout, a 5xx, a 429 or a network error, the same request goes to the backup, and the turn log records which model answered.
+- The backup gets 8 seconds for its first event. If it gives nothing, the turn fails with `BackupTimeoutError`, and the caller hears "Sorry, I'm having trouble right now. Could you say that again?"
+- If the models are all rate limited, the caller hears that the assistant is very busy, and the call ends.
+- After three failures close together the main model is skipped for a minute, so callers do not wait on it every turn.
+- After that, only a pause is limited, not the whole reply. If the first model goes quiet mid sentence for one first-event limit, or for two after a full sentence, the backup is asked to carry on. If the model that took over is silent for 8 seconds, the turn fails.
 
 ## Safety guards
 
@@ -114,7 +122,7 @@ sequenceDiagram
 | Twilio signature on every webhook and the WebSocket upgrade | `src/server.ts`, `src/twilio/verify.ts` |
 | HMAC signature on the backend callback | `src/callbacks.ts` |
 | 5 calls per hour per caller | `src/guards.ts` |
-| 20 demo tokens per hour per visitor IP | `src/server.ts` (`/token`) |
+| 60 demo tokens per hour per visitor IP, 20 calls per hour per open demo page | `src/server.ts` |
 | 10 minute call limit | `src/relay.ts` |
 | Owner target must be `simulated`, a phone number or `client:<id>`; the relay only accepts `client:` targets from call parameters | `src/config.ts`, `src/relay.ts` |
 | Tool arguments and backend responses validated with zod | `src/tools/`, `src/backend/client.ts` |
@@ -124,7 +132,7 @@ sequenceDiagram
 
 ## What is simulated in the demo
 
-- **The owner.** For judges who call the phone number, the owner is simulated and says yes after 8 seconds. The browser demo lets a person play the owner.
+- **The owner.** The browser demo lets a person play the owner. For calls to a phone number, the owner is simulated and says yes after 8 seconds.
 - **Payments.** Paystack runs in test mode. No real money moves.
 - **Cars.** The fleet is demo data (`scripts/seed-demo.sql`).
 - **State.** The coordinator and rate limiters are in memory on one machine. A restart forgets open owner requests and call limits.
