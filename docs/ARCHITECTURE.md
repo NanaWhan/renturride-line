@@ -16,11 +16,11 @@ The voice service keeps no database. Call state lives in memory (`src/agent/sess
 ## One call, step by step
 
 1. **Incoming call.** Twilio posts to `POST /voice/incoming` (`src/server.ts`). The service checks the `X-Twilio-Signature` header against the public URL and form fields (`src/twilio/verify.ts`). A bad signature gets 403.
-2. **Call limit.** `CallRateLimiter` (`src/guards.ts`) allows 5 calls per hour per caller number. Browser demo calls are counted per open demo page instead, 20 per hour. Over the limit, the caller hears a short refusal and the call ends.
+2. **Call limit.** `CallRateLimiter` (`src/guards.ts`) allows 5 calls per hour per caller number. Browser demo calls are counted per open demo page instead, 20 per hour. `DailyCallLimit` stops all calls after 8 in one UTC day (`DAILY_CALL_LIMIT`). Over a limit, the caller hears a short refusal and the call ends.
 3. **Wake-up.** `BackendWaker` sends a fire-and-forget `GET /health/ready` to the backend, at most once every 30 seconds, so a sleeping backend starts while the greeting plays.
 4. **TwiML.** The reply (`src/twilio/twiml.ts`) is `<Connect><ConversationRelay>` with the welcome greeting, `dtmfDetection`, `interruptible="any"`, `preemptible="true"`, `reportInputDuringAgentSpeech="any"`, `ignoreBackchannel` and `applicationReconnect`, plus a `role=renter` parameter. The greeting says it is an AI assistant and that the call is recorded. `<Start><Recording>` before it records both sides. The owner call and the call back do the same.
 5. **WebSocket.** Twilio opens `wss://<PUBLIC_HOST>/ws`. The upgrade is signature-checked too. `src/relay.ts` validates each message with zod: `setup`, `prompt`, `interrupt`, `dtmf`, `error`. Anything else is logged and dropped.
-6. **Setup.** The `setup` message creates a `CallSession` with the caller's number. A 10 minute timer starts; when it fires the assistant says goodbye and the call ends.
+6. **Setup.** The `setup` message creates a `CallSession` with the caller's number. A 5 minute timer starts; when it fires the assistant says goodbye and the call ends.
 7. **Prompt.** Each final `prompt` (the caller's words) starts a turn in `runTurn` (`src/agent/runner.ts`). A new turn aborts the old one. Partial prompts (`last: false`) are ignored.
 8. **Turn.** The model gets the system prompt, a "Known so far" line with call facts, and the last 6 caller turns. Text is streamed to Twilio as it arrives (`{type: "text", token, last: false}`), so speech starts before the reply is finished. The turn ends with an empty token and `last: true`.
 9. **Slow replies.** If nothing was spoken after 1.5 seconds, the assistant says "One moment." In a model round that follows a tool call, "Just a moment more." is spoken after 2.5 seconds without text.
@@ -58,7 +58,7 @@ While waiting, the renter hears "Let me check with the owner. Stay on the line, 
 
 If the caller says something like "cancel" or "never mind" while the owner is being called, the wait ends at once and the model decides what to do with their words. `cancel_hold` asks the backend to release the hold (`POST /api/voice/holds/{id}/cancel`), which also closes any link the owner was sent. After that a late yes from the owner is told the request is closed, and nobody is texted. A paid booking cannot be cancelled on this line.
 
-If the payment link was already sent, the assistant asks the caller not to pay it. If they pay anyway, the backend books the car when it is still free and refunds when it is not.
+If the payment link was already sent, the assistant asks the caller not to pay it. If they pay anyway, the backend refunds the payment and the booking stays cancelled.
 
 ## Owner did not answer
 
@@ -121,13 +121,14 @@ sequenceDiagram
 | --- | --- |
 | Twilio signature on every webhook and the WebSocket upgrade | `src/server.ts`, `src/twilio/verify.ts` |
 | HMAC signature on the backend callback | `src/callbacks.ts` |
-| 5 calls per hour per caller | `src/guards.ts` |
-| 60 demo tokens per hour per visitor IP, 20 calls per hour per open demo page | `src/server.ts` |
-| 10 minute call limit | `src/relay.ts` |
+| 5 calls per hour per caller, 8 calls a day in total | `src/guards.ts` |
+| 60 demo tokens and 60 call attempts per hour per visitor IP, 20 calls per hour per open demo page | `src/server.ts` |
+| 5 minute call limit | `src/relay.ts` |
 | Owner target must be `simulated`, a phone number or `client:<id>`; the relay only accepts `client:` targets from call parameters | `src/config.ts`, `src/relay.ts` |
 | Tool arguments and backend responses validated with zod | `src/tools/`, `src/backend/client.ts` |
 | Backend calls time out after 5 seconds | `src/backend/client.ts` |
 | No payment link before the owner said yes | `src/tools/renter.ts`, and the backend refuses too |
+| Optional access code for browser demo calls (`DEMO_ACCESS_CODE`); without it the token can receive calls but not place them | `src/server.ts` (`/token`), `src/twilio/token.ts` |
 | Browser demo only takes calls from its own pages (`client:renter-<id>`) | `src/server.ts` (`/voice/client`) |
 
 ## What is simulated in the demo
@@ -135,4 +136,4 @@ sequenceDiagram
 - **The owner.** The browser demo lets a person play the owner. For calls to a phone number, the owner is simulated and says yes after 8 seconds.
 - **Payments.** Paystack runs in test mode. No real money moves.
 - **Cars.** The fleet is demo data (`scripts/seed-demo.sql`).
-- **State.** The coordinator and rate limiters are in memory on one machine. A restart forgets open owner requests and call limits.
+- **State.** The coordinator and rate limiters are in memory on one machine. A restart forgets open owner requests and the hourly limits. The daily count is read back from Twilio.
