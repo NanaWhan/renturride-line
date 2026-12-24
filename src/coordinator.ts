@@ -1,4 +1,5 @@
 import type { BackendClient } from './backend/client.js';
+import type { LinkWay } from './link-way.js';
 import { maskPhonesIn } from './phone.js';
 
 function errorText(error: unknown): string {
@@ -17,6 +18,7 @@ export interface OwnerRequest {
   start: string;
   end: string;
   area: string;
+  linkWay?: LinkWay;
 }
 
 export interface ResolveResult {
@@ -68,6 +70,7 @@ export type CallbackKind = 'yes' | 'no' | 'expired' | 'link_failed';
 export interface Callback {
   target: string;
   car: string;
+  linkWay?: LinkWay;
   kind?: CallbackKind;
 }
 
@@ -237,7 +240,8 @@ export class Coordinator {
     if (entry.final && entry.answered) return `answered_${entry.answered}`;
     if (!entry.callback) {
       entry.linkHeldBack = false;
-      entry.callback = { target, car: entry.request.car };
+      const { car, linkWay } = entry.request;
+      entry.callback = { target, car, ...(linkWay ? { linkWay } : {}) };
       this.startExpiryTimer(bookingId, entry, linkExpiresAt);
     }
     return 'scheduled';

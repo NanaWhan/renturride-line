@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { Result } from '../src/backend/client.js';
 import { Coordinator } from '../src/coordinator.js';
+import type { LinkWay } from '../src/link-way.js';
 import { buildServer } from '../src/server.js';
 import { testConfig } from './helpers.js';
 import { ReplayProvider } from './llm/fakes.js';
@@ -12,7 +13,7 @@ const cfg = testConfig();
 
 type Link = Result<{ paymentLink: string; expiresAt: string }>;
 
-async function setup(options: { schedule?: boolean; link?: Link | 'throw' } = {}) {
+async function setup(options: { schedule?: boolean; link?: Link | 'throw'; linkWay?: LinkWay } = {}) {
   const order: string[] = [];
   const coordinator = new Coordinator({
     backend: {
@@ -39,6 +40,7 @@ async function setup(options: { schedule?: boolean; link?: Link | 'throw' } = {}
       start: '2026-12-11T10:00:00Z',
       end: '2026-12-13T18:00:00Z',
       area: 'East Legon',
+      ...(options.linkWay ? { linkWay: options.linkWay } : {}),
     },
     60000,
   );
@@ -115,6 +117,18 @@ describe('POST /backend/owner-answer', () => {
     );
     expect(twiml.body).toContain('<Parameter name="role" value="renter"/>');
     expect(twiml.body).toContain('<Parameter name="callerPhone" value="+233244123456"/>');
+  });
+
+  it.each([
+    ['page', 'Your payment link is in the messages on your phone screen.'],
+    ['none', 'I can&apos;t text the payment link to a number outside Ghana, sorry.'],
+  ] as const)('neverClaimsATextWhenTheLinkGoesBy: %s', async (linkWay, expected) => {
+    const { app } = await setup({ linkWay });
+    open = app;
+    expect((await postAnswer(app, yes)).statusCode).toBe(204);
+    const twiml = await callbackTwiml(app, 'b1');
+    expect(twiml.body).toContain(`Good news, the owner confirmed your Toyota Corolla 2019. ${expected} Anything else I can help with?`);
+    expect(twiml.body).not.toContain('texted you');
   });
 
   it('noTriggersSorryCallback', async () => {

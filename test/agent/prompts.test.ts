@@ -61,7 +61,7 @@ describe('systemPromptFor', () => {
     expect(prompt).toMatch(/repeat it back digit by digit/i);
   });
 
-  it('renterPromptCoversSpecificModelAccraAreasAndGhanaSms', () => {
+  it('renterPromptCoversSpecificModelAndAccraAreas', () => {
     const prompt = systemPromptFor('renter', now);
     expect(prompt).toMatch(/specific car make or model/i);
     expect(prompt).toMatch(/East Legon, Airport Residential, Osu, and Tema/);
@@ -73,8 +73,15 @@ describe('systemPromptFor', () => {
     expect(prompt).toMatch(/drop your previous question immediately/i);
     expect(prompt).toMatch(/tomorrow at ten AM to the next day at ten AM with/i);
     expect(prompt).toMatch(/US dollar equivalent/i);
-    expect(prompt).toMatch(/Ghana mobile numbers only/i);
-    expect(prompt).toMatch(/demo web page/i);
+  });
+
+  it('renterPromptBooksForeignNumbersTheSameWayAndLeavesTheLinkToTheTool', () => {
+    const prompt = systemPromptFor('renter', now);
+    expect(prompt).toMatch(/number from any country is fine/i);
+    expect(prompt).toMatch(/never ask for a Ghana one/i);
+    expect(prompt).toMatch(/not ten digits starting zero two or zero five, ask which country/i);
+    expect(prompt).toMatch(/send_payment_link says how the link reaches/i);
+    expect(prompt).not.toMatch(/demo web page|Ghana mobile numbers only|should text/i);
   });
 
   it('renterPromptReadsAKnownNumberByItsEndingAndNeverGuessesDigits', () => {

@@ -784,6 +784,7 @@ describe('confirm_with_owner', () => {
           start: searchArgs.start,
           end: searchArgs.end,
           area: 'Osu',
+          linkWay: 'text',
         },
         timeoutMs: undefined,
       },

@@ -1,4 +1,4 @@
-import { toE164 } from './phone.js';
+import { notAGhanaMobile, toE164 } from './phone.js';
 
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -49,7 +49,9 @@ const FILLERS = new Set(['um', 'uh', 'er', 'and', 'then', 'plus']);
 
 function toPhone(digits: string): string | null {
   if (/^[25]\d{8}$/.test(digits)) return `+233${digits}`;
-  return toE164(digits) ?? (/^[1-9]\d{10,14}$/.test(digits) ? `+${digits}` : null);
+  const phone = toE164(digits);
+  if (phone && notAGhanaMobile(phone)) return null;
+  return phone ?? (/^[1-9]\d{10,14}$/.test(digits) ? `+${digits}` : null);
 }
 
 function isNumberWord(word: string): boolean {

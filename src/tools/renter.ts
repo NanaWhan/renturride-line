@@ -3,8 +3,10 @@ import type { ToolRegistry } from '../agent/runner.js';
 import { wantsOut, type CallSession } from '../agent/session.js';
 import type { BackendClient, CarOption } from '../backend/client.js';
 import type { Coordinator, WaitResult } from '../coordinator.js';
-import { toE164 } from '../phone.js';
+import { linkWayFor, type LinkWay } from '../link-way.js';
+import { notAGhanaMobile, toE164 } from '../phone.js';
 import { phonesIn, digitsIn, spokenCedis, spokenDateTime, spokenDigits, spokenReference } from '../speech.js';
+import { pairFromOwnerTarget } from '../twilio/token.js';
 import { phoneAgreement, turnsDown, type PhoneAgreement } from './agreed-phone.js';
 
 export type RenterBackend = Pick<
@@ -68,6 +70,7 @@ interface RenterState {
   ownerLinkExpiresAt: Map<string, string>;
   ownerSilent: Set<string>;
   linkSent: Set<string>;
+  linkWays: Map<string, LinkWay>;
   cancelledCar?: string;
   missingPhoneAtUserTurns?: number;
   unconfirmedPhone?: { phone: string; userTurns: number };
@@ -78,7 +81,14 @@ const states = new WeakMap<CallSession, RenterState>();
 function stateOf(session: CallSession): RenterState {
   let state = states.get(session);
   if (!state) {
-    state = { heldHere: new Set(), ownerYes: new Set(), ownerLinkExpiresAt: new Map(), ownerSilent: new Set(), linkSent: new Set() };
+    state = {
+      heldHere: new Set(),
+      ownerYes: new Set(),
+      ownerLinkExpiresAt: new Map(),
+      ownerSilent: new Set(),
+      linkSent: new Set(),
+      linkWays: new Map(),
+    };
     states.set(session, state);
   }
   return state;
@@ -153,7 +163,7 @@ function saidPhones(content: string): string[] {
   const phones = phonesIn(content);
   if (phones.length > 0) return phones;
   const whole = toE164(digitsIn(content));
-  return whole ? [whole] : [];
+  return whole && !notAGhanaMobile(whole) ? [whole] : [];
 }
 
 function intendedPhone(session: CallSession, fromModel: string | undefined, agreement: PhoneAgreement): string | null {
@@ -172,6 +182,8 @@ function userReplies(session: CallSession): string[] {
   return session.history.flatMap((m) => (m.role === 'user' ? [m.content] : []));
 }
 
+const NEEDS_FULL_NUMBER =
+  "Error: I need the caller's mobile number in full. If they already gave one, it is missing its country code or some digits: do not ask for the same number again, ask which country the number is from, then read it back with the plus sign and the country code. Wait for their reply.";
 const NEEDS_REFERENCE = 'Error: for another phone number I also need the booking reference. Ask the caller for it.';
 const INVALID_STATUS_PHONE = 'Error: that phone number is not valid. Ask the caller to say it again.';
 
@@ -301,9 +313,9 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
         }
         const agreement = phoneAgreement(session.history);
         const phone = intendedPhone(session, parsed.data.customerPhone, agreement);
-        if (!phone) {
+        if (!phone || notAGhanaMobile(phone)) {
           state.missingPhoneAtUserTurns = userTurns;
-          return "Error: I need the caller's mobile number to text the payment link. Ask for it and wait for their reply.";
+          return NEEDS_FULL_NUMBER;
         }
         if (parsed.data.customerPhone !== undefined && PLACEHOLDER_PHONE.test(phone)) {
           state.missingPhoneAtUserTurns = userTurns;
@@ -374,6 +386,7 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
         markTaken(session, car.vehicleId);
         session.facts.customerName = parsed.data.customerName;
         session.facts.customerPhone = phone;
+        if (!state.linkWays.has(bookingId)) state.linkWays.set(bookingId, linkWayFor(phone, onDemoPage(session)));
         owner?.onCallerKnown?.({
           ownerTarget: session.facts.ownerTarget,
           customerName: parsed.data.customerName,
@@ -392,7 +405,7 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
     send_payment_link: {
       spec: {
         name: 'send_payment_link',
-        description: 'Text the payment link for the held car. Only after the owner said yes.',
+        description: 'Get the payment link for the held car to the caller. Only after the owner said yes.',
         parameters: { type: 'object', properties: {} },
       },
       run: async (_args, session) => {
@@ -402,7 +415,7 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
         const { bookingId, car } = state.hold;
         const delivery = owner?.coordinator.deliveryFor(bookingId);
         if (state.cancelling?.bookingId === bookingId) return 'Not sent: the hold is being cancelled.';
-        if (state.linkSent.has(bookingId) || delivery?.status === 'sent') return 'The payment link was already texted to the caller.';
+        if (state.linkSent.has(bookingId) || delivery?.status === 'sent') return LINK_ALREADY_SENT[linkWayOf(session, bookingId)];
         if (state.sending === bookingId || delivery?.status === 'sending')
           return 'The payment link is still being sent. Check again shortly.';
         state.sending = bookingId;
@@ -447,7 +460,11 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
             step: 'payment_link',
             detail: `Paystack test checkout link ready for ${car}${reference ? ` (${reference})` : ''}`,
           });
-          const sentTo = `Payment link sent by text message to the caller${lookupPhone ? `, to the number ending in ${spokenDigits(lookupPhone.slice(-3))}` : ''}.`;
+          const linkWay = linkWayOf(session, bookingId);
+          const sentTo =
+            linkWay === 'text'
+              ? `Payment link sent by text message to the caller${lookupPhone ? `, to the number ending in ${spokenDigits(lookupPhone.slice(-3))}` : ''}.`
+              : LINK_READY[linkWay];
           return reference
             ? `${sentTo} Booking reference is ${reference}, said as ${spokenReference(reference)}. Tell the caller their booking reference.`
             : sentTo;
@@ -681,6 +698,7 @@ function confirmWithOwner(owner: RenterOwnerLink, backend: RenterBackend): ToolR
           start: hold.start,
           end: hold.end,
           area: hold.area,
+          linkWay: linkWayOf(session, hold.bookingId),
         });
         if (session.queuedPrompt !== undefined) session.onQueuedPrompt?.(session.queuedPrompt);
         const result = await Promise.race([answer, askedToStop]);
@@ -749,6 +767,26 @@ async function textOwnerLink(
   }
 }
 
+const LINK_NOT_TEXTED =
+  'The payment link cannot be texted to a number outside Ghana, so the caller has not received it. Say so plainly, and that the unpaid hold ends by itself after thirty minutes. Do not offer to send it to another number.';
+const LINK_READY: Record<Exclude<LinkWay, 'text'>, string> = {
+  page: 'Payment link ready on the page they are calling from, in the messages on their phone screen, not sent by text. Tell the caller to open it there. Nothing goes to their phone number, so do not mention it.',
+  none: LINK_NOT_TEXTED,
+};
+const LINK_ALREADY_SENT: Record<LinkWay, string> = {
+  text: 'The payment link was already texted to the caller.',
+  page: 'The payment link is already on the page they are calling from, in the messages on their phone screen. Tell the caller.',
+  none: LINK_NOT_TEXTED,
+};
+
+function onDemoPage(session: CallSession): boolean {
+  return pairFromOwnerTarget(session.facts.ownerTarget) !== null;
+}
+
+function linkWayOf(session: CallSession, bookingId: string): LinkWay {
+  return stateOf(session).linkWays.get(bookingId) ?? linkWayFor(session.facts.customerPhone, onDemoPage(session));
+}
+
 function callbackTarget(session: CallSession): string | null {
   const raw = session.facts.callerPhone ?? '';
   if (/^client:[A-Za-z0-9_-]+$/.test(raw)) return raw;
@@ -784,7 +822,10 @@ async function bookCallback(owner: RenterOwnerLink, backend: RenterBackend, sess
     if (!state.linkSent.has(hold.bookingId) && owner.coordinator.deliveryFor(hold.bookingId)?.status !== 'sent') {
       return describeOwnerResult(hold.car, { outcome: 'yes' });
     }
-    return `The owner already confirmed the ${hold.car}, and the payment link was texted to the caller. Tell the caller.`;
+    const linkWay = linkWayOf(session, hold.bookingId);
+    return linkWay === 'text'
+      ? `The owner already confirmed the ${hold.car}, and the payment link was texted to the caller. Tell the caller.`
+      : `The owner already confirmed the ${hold.car}. ${LINK_ALREADY_SENT[linkWay]}`;
   }
   if (scheduled === 'answered_no') return `The owner said the ${hold.car} is not free. Offer another option from the search.`;
   session.endRequested = true;

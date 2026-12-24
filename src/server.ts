@@ -387,7 +387,7 @@ export async function buildServer(
     const bookingId = (req.query as Record<string, string | undefined>).bookingId ?? '';
     const callback = coordinator.callbackFor(bookingId);
     if (!callback?.kind) return reply.type('text/xml').send(sayAndHangupTwiml('Sorry, this call is no longer needed. Goodbye.'));
-    const greeting = callbackGreeting(callback.kind, callback.car);
+    const greeting = callbackGreeting(callback.kind, callback.car, callback.linkWay);
     const pair = RENTER_CLIENT_PATTERN.exec(callback.target)?.[1];
     if (pair) demoLinks.addEvent(pair, { step: 'assistant', detail: greeting });
     const params = { callerPhone: callback.target, ...(pair ? { ownerTarget: ownerTargetFor(pair) } : {}) };

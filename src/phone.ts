@@ -9,6 +9,12 @@ export function toE164(raw: string): string | null {
   return /^\+\d{8,15}$/.test(compact) ? compact : null;
 }
 
+const NOT_A_GHANA_MOBILE = /^\+233(?![25])/;
+
+export function notAGhanaMobile(phone: string): boolean {
+  return NOT_A_GHANA_MOBILE.test(phone);
+}
+
 const KEEP_DIGITS = 3;
 const MIN_DIGITS_TO_SHOW = 7;
 const PHONE_IN_TEXT = /\+[1-9]\d{7,14}|(?<!\w)(?:0|233)\d{9}(?!\w)/g;
