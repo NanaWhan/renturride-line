@@ -13,7 +13,9 @@ app.get('/demo.js', async (_req, reply) => reply.type('text/javascript; charset=
 
 for (const path of ['/token', '/demo/status']) {
   app.get(path, async (req, reply) => {
-    const res = await fetch(new URL(req.url, upstream), { signal: AbortSignal.timeout(20_000) });
+    const code = req.headers['x-access-code'];
+    const headers: Record<string, string> = typeof code === 'string' ? { 'x-access-code': code } : {};
+    const res = await fetch(new URL(req.url, upstream), { headers, signal: AbortSignal.timeout(20_000) });
     return reply
       .code(res.status)
       .type('application/json')

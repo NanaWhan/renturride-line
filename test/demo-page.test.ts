@@ -12,24 +12,29 @@ class FakeElement {
   classList = { add: () => undefined, remove: () => undefined, toggle: () => undefined, contains: () => false };
   textContent = '';
   href = '';
+  value = '';
   hidden = false;
   disabled = false;
-  private readonly listeners: Record<string, (() => void)[]> = {};
+  private readonly listeners: Record<string, ((event?: unknown) => void)[]> = {};
   appendChild(child: FakeElement) {
     this.children.push(child);
     return child;
   }
-  addEventListener(name: string, listener: () => void) {
+  addEventListener(name: string, listener: (event?: unknown) => void) {
     (this.listeners[name] ??= []).push(listener);
   }
   click() {
     for (const listener of this.listeners.click ?? []) listener();
   }
+  press(key: string) {
+    for (const listener of this.listeners.keydown ?? []) listener({ key, preventDefault: () => undefined });
+  }
   setAttribute() {}
   removeAttribute(name: string) {
     if (name === 'href') this.href = '';
   }
-  focus() {}
+  focus: () => void = () => undefined;
+  select() {}
   remove() {}
   querySelectorAll() {
     return [];
@@ -45,27 +50,33 @@ interface Reply {
   status?: number;
 }
 
-function open(respond: (url: URL) => Reply) {
+function open(respond: (url: URL, code?: string) => Reply, storage = new Map<string, string>()) {
   const elements = new Map<string, FakeElement>();
   const byId = (id: string) => {
     const found = elements.get(id) ?? new FakeElement();
+    found.focus = () => void (focused = id);
     elements.set(id, found);
     return found;
   };
   const phones: string[] = [];
+  const dropped: string[] = [];
+  let focused = '';
   const listeners: Record<string, (() => void)[]> = {};
   const fire = (name: string) => listeners[name]?.forEach((listener) => listener());
   const call = { on: (name: string, listener: () => void) => (listeners[name] ??= []).push(listener), disconnect() {}, mute() {} };
   class Device {
     constructor(private readonly token: string) {}
     on() {}
-    destroy() {}
+    destroy() {
+      dropped.push(this.token);
+    }
     updateToken() {}
     register() {
       phones.push(`listens ${this.token}`);
       return Promise.resolve();
     }
     unregister() {
+      dropped.push(this.token);
       return Promise.resolve();
     }
     connect() {
@@ -82,14 +93,22 @@ function open(respond: (url: URL) => Reply) {
     querySelector: () => null,
   };
   const posts: unknown[] = [];
-  const fetch = (path: string, init?: { method?: string; body?: string }) => {
+  const fetch = (path: string, init?: { method?: string; body?: string; headers?: Record<string, string> }) => {
     if (init?.method === 'POST') posts.push(JSON.parse(init.body ?? 'null'));
-    const { after, body, status = 200 } = respond(new URL(path, 'https://demo.test'));
+    const { after, body, status = 200 } = respond(new URL(path, 'https://demo.test'), init?.headers?.['x-access-code']);
     return new Promise((resolve) => {
       setTimeout(() => resolve({ ok: status < 400, status, json: () => Promise.resolve(structuredClone(body)) }), after);
     });
   };
-  const window = { matchMedia: () => ({ matches: true, addEventListener: () => undefined }), addEventListener: () => undefined };
+  const window = {
+    matchMedia: () => ({ matches: true, addEventListener: () => undefined }),
+    addEventListener: () => undefined,
+    sessionStorage: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => void storage.set(key, value),
+      removeItem: (key: string) => void storage.delete(key),
+    },
+  };
   const globals = {
     window,
     document,
@@ -108,6 +127,8 @@ function open(respond: (url: URL) => Reply) {
   return {
     byId,
     phones,
+    dropped,
+    focused: () => focused,
     posts,
     hangUp: () => fire('disconnect'),
     answer: () => fire('accept'),
@@ -183,6 +204,113 @@ describe('the demo page', () => {
     await tick(2000);
     expect(asked.sort()).toEqual(['owner null', 'renter 1', 'renter null']);
     expect(page.phones.sort()).toEqual(['calls renter-A', 'listens owner-A']);
+  });
+
+  function guarded(right: string) {
+    const token = tokens([{ pair: 'A', after: 10 }]);
+    const tried: (string | undefined)[] = [];
+    const respond = (url: URL, code?: string): Reply => {
+      if (url.pathname !== '/token') return { after: 5, body: { events: [] } };
+      const placing = url.searchParams.get('placing') === '1';
+      if (placing) tried.push(code);
+      if (placing && code !== right) return { after: 10, status: 401, body: { error: 'access_code' } };
+      const reply = token(url);
+      const needsCode = url.searchParams.get('role') === 'renter' && !placing;
+      return needsCode ? { ...reply, body: { ...(reply.body as object), codeNeeded: true } } : reply;
+    };
+    return { respond, tried };
+  }
+
+  it('hidesTheCodeBoxUntilTheServerAsksForACode', async () => {
+    const html = readFileSync(new URL('../public/demo.html', import.meta.url), 'utf8');
+    expect(html).toMatch(/id="code-row"[^>]*hidden/);
+    const page = open(guarded('right-code').respond);
+    page.byId('code-row').hidden = true;
+    await tick(100);
+    expect(page.byId('code-row').hidden).toBe(false);
+    expect(page.phones).toEqual(['listens owner-A']);
+  });
+
+  it('asksForTheCodeBeforePlacingACall', async () => {
+    const server = guarded('right-code');
+    const page = open(server.respond);
+    await tick(100);
+    page.byId('renter-call').click();
+    await tick(100);
+    expect(page.byId('renter-idle').textContent).toBe('Enter the judge code, or watch the sample call.');
+    expect(server.tried).toEqual([]);
+    expect(page.phones).toEqual(['listens owner-A']);
+  });
+
+  it('saysTheCodeIsWrongAndLetsThemTryAgain', async () => {
+    const storage = new Map<string, string>();
+    const server = guarded('right-code');
+    const page = open(server.respond, storage);
+    await tick(100);
+    page.byId('call-code').value = 'wrong-code';
+    page.byId('renter-call').click();
+    await tick(100);
+    expect(page.byId('renter-idle').textContent).toBe('That code did not work. Check it and try again.');
+    expect(page.byId('renter-call').disabled).toBe(false);
+    expect(page.phones).toEqual(['listens owner-A']);
+    expect(storage.size).toBe(0);
+    expect(page.focused()).toBe('call-code');
+    page.byId('call-code').value = ' right-code ';
+    page.byId('call-code').press('a');
+    page.byId('call-code').press('Enter');
+    await tick(100);
+    expect(server.tried).toEqual(['wrong-code', 'right-code']);
+    expect(page.phones).toEqual(['listens owner-A', 'calls renter-A']);
+  });
+
+  it('keepsListeningForACallBackWhenALaterCodeIsRefused', async () => {
+    const page = open(guarded('right-code').respond);
+    await tick(100);
+    page.byId('call-code').value = 'right-code';
+    page.byId('renter-call').click();
+    await tick(100);
+    page.hangUp();
+    await tick(100);
+    expect(page.phones).toContain('listens renter-A');
+    page.byId('call-code').value = 'wrong-code';
+    page.byId('renter-call').click();
+    await tick(100);
+    expect(page.dropped).toEqual([]);
+    page.byId('call-code').value = 'right-code';
+    page.byId('renter-call').click();
+    await tick(100);
+    expect(page.dropped).toEqual(['renter-A']);
+    expect(page.phones.filter((entry) => entry === 'calls renter-A')).toHaveLength(2);
+  });
+
+  it('forgetsTheCodeOfACallThatWasGivenUp', async () => {
+    const storage = new Map<string, string>();
+    const server = guarded('right-code');
+    const page = open((url, code) => ({ ...server.respond(url, code), after: code === 'right-code' ? 500 : 10 }), storage);
+    await tick(100);
+    page.byId('call-code').value = 'right-code';
+    page.byId('renter-call').click();
+    await tick(50);
+    page.byId('renter-hangup').click();
+    page.byId('call-code').value = 'wrong-code';
+    page.byId('renter-call').click();
+    await tick(1000);
+    expect(storage.size).toBe(0);
+  });
+
+  it('remembersAWorkingCodeAfterAReload', async () => {
+    const storage = new Map<string, string>();
+    const first = open(guarded('right-code').respond, storage);
+    await tick(100);
+    first.byId('call-code').value = 'right-code';
+    first.byId('renter-call').click();
+    await tick(100);
+    const page = open(guarded('right-code').respond, storage);
+    await tick(100);
+    expect(page.byId('call-code').value).toBe('right-code');
+    page.byId('renter-call').click();
+    await tick(100);
+    expect(page.phones).toContain('calls renter-A');
   });
 
   async function pollWith(replies: Reply[]) {

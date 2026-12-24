@@ -1,8 +1,16 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
+
 export const CALLS_PER_HOUR = 5;
 export const TOO_MANY_CALLS = 'Sorry, too many calls from this number. Please try again later.';
 export const DAILY_LIMIT_REACHED = 'Sorry, this demo has used up its calls for today. Please try again tomorrow. Goodbye.';
 
 const HOUR_MS = 60 * 60 * 1000;
+
+const codeDigest = (code: string) => createHash('sha256').update(code.trim().toLowerCase()).digest();
+
+export function accessCodeMatches(expected: string, given: string): boolean {
+  return timingSafeEqual(codeDigest(expected), codeDigest(given));
+}
 
 export class CallRateLimiter {
   private readonly calls = new Map<string, number[]>();

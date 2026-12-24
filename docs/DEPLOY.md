@@ -24,6 +24,7 @@ All settings are environment variables, checked at startup (`src/config.ts`). Se
 | `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` | secret / env | Main model. Optional; without the key Gemini answers first |
 | `BACKEND_BASE_URL`, `VOICE_SERVICE_TOKEN`, `VOICE_CALLBACK_SECRET` | secret | Must match the backend's `VOICE_SERVICE_TOKEN` and `VOICE_CALLBACK_SECRET` |
 | `OWNER_TARGET_FOR_PHONE_CALLERS` | env | `simulated` for judges calling the number |
+| `DEMO_ACCESS_CODE` | secret | Code the demo page asks for before a live call. Empty means anyone can call. Calls to the phone number do not ask for it |
 | `CLIENT_IP_HEADER` | `fly.toml` | `fly-client-ip`, so the token limit counts real visitors, not Fly's proxy |
 
 ## Twilio console

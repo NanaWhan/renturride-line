@@ -25,7 +25,7 @@ export function demoConfigured(cfg: Config): boolean {
   return Boolean(cfg.TWILIO_API_KEY && cfg.TWILIO_API_SECRET && cfg.TWILIO_TWIML_APP_SID);
 }
 
-export function voiceToken(cfg: Config, role: DemoRole, pair: string): { token: string; identity: string } {
+export function voiceToken(cfg: Config, role: DemoRole, pair: string, canCall = role === 'renter'): { token: string; identity: string } {
   const { AccessToken } = twilio.jwt;
   const identity = `${role}-${pair}`;
   const token = new AccessToken(cfg.TWILIO_ACCOUNT_SID, cfg.TWILIO_API_KEY ?? '', cfg.TWILIO_API_SECRET ?? '', {
@@ -33,9 +33,9 @@ export function voiceToken(cfg: Config, role: DemoRole, pair: string): { token: 
     ttl: 3600,
   });
   token.addGrant(
-    role === 'owner'
-      ? new AccessToken.VoiceGrant({ incomingAllow: true })
-      : new AccessToken.VoiceGrant({ outgoingApplicationSid: cfg.TWILIO_TWIML_APP_SID, incomingAllow: true }),
+    canCall
+      ? new AccessToken.VoiceGrant({ outgoingApplicationSid: cfg.TWILIO_TWIML_APP_SID, incomingAllow: true })
+      : new AccessToken.VoiceGrant({ incomingAllow: true }),
   );
   return { token: token.toJwt(), identity };
 }

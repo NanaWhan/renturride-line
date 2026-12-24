@@ -601,6 +601,47 @@
         gap: 20px;
       }
 
+      .v-home:has(#code-row:not([hidden])) .avatar {
+        flex: none;
+        width: 60px;
+        height: 60px;
+        margin: 0 0 8px;
+      }
+
+      .v-home:has(#code-row:not([hidden])) .avatar svg {
+        width: 36px;
+        height: 36px;
+      }
+
+      .v-home:has(#code-row:not([hidden])) #renter-idle {
+        flex: none;
+        margin-top: 8px;
+      }
+
+      .v-home:has(#code-row:not([hidden])) .home-bottom {
+        gap: 12px;
+        padding-top: 8px;
+      }
+
+      .code-row {
+        width: 100%;
+        display: grid;
+        gap: 6px;
+        text-align: left;
+        font-size: 15px;
+      }
+
+      .code-row input {
+        width: 100%;
+        height: 44px;
+        padding: 0 14px;
+        border: 1px solid var(--muted);
+        border-radius: 12px;
+        background: var(--bg);
+        color: var(--text);
+        font: 500 17px/1.2 var(--font);
+      }
+
       .app-row {
         width: 100%;
         min-height: 56px;
@@ -1140,6 +1181,12 @@
         }
       }
 
+      @media (min-width: 680px) and (max-width: 759px) {
+        .v-home:has(#code-row:not([hidden])) .avatar {
+          display: none;
+        }
+      }
+
       @media (max-width: 679px) {
         :root {
           --phone-w: min(340px, calc(100vw - 48px));
@@ -1293,6 +1340,19 @@
                   <p class="sub">AI assistant</p>
                   <p id="renter-idle" role="status">Uses your microphone. Headphones help. Calls are recorded.</p>
                   <div class="home-bottom">
+                    <div class="code-row" id="code-row" hidden>
+                      <label for="call-code">Judge code</label>
+                      <input
+                        id="call-code"
+                        type="text"
+                        autocomplete="off"
+                        autocapitalize="none"
+                        spellcheck="false"
+                        maxlength="64"
+                        enterkeyhint="go"
+                        aria-describedby="renter-idle"
+                      />
+                    </div>
                     <div class="control">
                       <button id="renter-call" class="round go" type="button" aria-label="Call the assistant">
                         <svg aria-hidden="true"><use href="#i-phone" /></svg>

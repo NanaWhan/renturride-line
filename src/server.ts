@@ -12,7 +12,7 @@ import type { Config } from './config.js';
 import { callbackGreeting, linkAnswer, validCallbackSignature } from './callbacks.js';
 import { Coordinator } from './coordinator.js';
 import { captionText, DemoLinkStore } from './demo-links.js';
-import { CallRateLimiter, DAILY_LIMIT_REACHED, DailyCallLimit, TOO_MANY_CALLS, type CallsSince } from './guards.js';
+import { accessCodeMatches, CallRateLimiter, DAILY_LIMIT_REACHED, DailyCallLimit, TOO_MANY_CALLS, type CallsSince } from './guards.js';
 import { providerFor } from './llm/provider.js';
 import { logTurn } from './metrics.js';
 import { safeToLog } from './phone.js';
@@ -255,10 +255,12 @@ export async function buildServer(
   app.get('/demo', async (_req, reply) => {
     backendWaker.wake('demo');
     void dailyCalls.isFull();
-    return reply.type('text/html; charset=utf-8').send(demoHtml);
+    return reply.header('cache-control', 'no-cache').type('text/html; charset=utf-8').send(demoHtml);
   });
 
-  app.get('/demo.js', async (_req, reply) => reply.type('text/javascript; charset=utf-8').send(demoScript));
+  app.get('/demo.js', async (_req, reply) =>
+    reply.header('cache-control', 'no-cache').type('text/javascript; charset=utf-8').send(demoScript),
+  );
 
   app.get('/demo-3d/*', async (req, reply) => {
     const raw = (req.params as { '*': string | undefined })['*'] ?? '';
@@ -323,16 +325,25 @@ export async function buildServer(
     if (given === undefined ? role === 'owner' : typeof given !== 'string' || !PAIR_PATTERN.test(given)) {
       return reply.code(400).send({ error: 'bad_pair' });
     }
-    if (!tokenLimiter.allow(clientIp(cfg, req))) {
+    const placing = role === 'renter' && query.placing === '1';
+    const code = String(req.headers['x-access-code'] ?? '').trim();
+    const visitor = clientIp(cfg, req);
+    if (!tokenLimiter.allow(placing || code !== '' ? `call ${visitor}` : visitor)) {
       deps.logEvent({ event: 'token_rate_limited', role });
       return reply.code(429).send({ error: 'rate_limited' });
     }
-    if (role === 'renter' && query.placing === '1' && (await dailyCalls.isFull())) {
+    const codeNeeded = role === 'renter' && cfg.DEMO_ACCESS_CODE !== '' && !accessCodeMatches(cfg.DEMO_ACCESS_CODE, code);
+    if (codeNeeded && (placing || code !== '')) {
+      deps.logEvent({ event: 'access_code_refused', role });
+      return reply.code(401).send({ error: 'access_code' });
+    }
+    if (placing && (await dailyCalls.isFull())) {
       deps.logEvent({ event: 'daily_limit_reached', role });
       return reply.code(429).send({ error: 'daily_limit' });
     }
     const pair = typeof given === 'string' ? given : newPair();
-    return reply.header('cache-control', 'no-store').send({ ...voiceToken(cfg, role, pair), pair });
+    const token = voiceToken(cfg, role, pair, role === 'renter' && !codeNeeded);
+    return reply.header('cache-control', 'no-store').send({ ...token, pair, ...(codeNeeded ? { codeNeeded } : {}) });
   });
 
   app.post('/voice/client', async (req, reply) => {

@@ -30,6 +30,11 @@ const schema = z.object({
   TTS_PROVIDER: z.enum(['ElevenLabs', 'Google', 'Amazon']).default('ElevenLabs'),
   TTS_VOICE: z.string().min(1).default('21m00Tcm4TlvDq8ikWAM-flash_v2_5-0.88_0.75_0.85'),
   DAILY_CALL_LIMIT: z.coerce.number().int().positive().default(8),
+  DEMO_ACCESS_CODE: z
+    .string()
+    .trim()
+    .regex(/^([\x20-\x7e]{8,64})?$/, 'must be 8 to 64 plain letters, digits or symbols, or empty to allow calls without a code')
+    .default(''),
   CLIENT_IP_HEADER: z
     .string()
     .regex(/^[a-z0-9-]+$/, 'must be a lower-case header name')

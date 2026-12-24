@@ -484,9 +484,32 @@
     return first;
   }
 
+  var CODE_NEEDED = 'Enter the judge code, or watch the sample call.';
+  var CODE_KEY = 'call-code';
+  var codeNeeded = false;
+
+  function savedCode(value) {
+    try {
+      if (value === undefined) return window.sessionStorage.getItem(CODE_KEY) || '';
+      if (value) window.sessionStorage.setItem(CODE_KEY, value);
+      else window.sessionStorage.removeItem(CODE_KEY);
+    } catch {
+      return '';
+    }
+    return value;
+  }
+
+  function askForCode() {
+    if (codeNeeded) return;
+    codeNeeded = true;
+    $('call-code').value = savedCode();
+    $('code-row').hidden = false;
+  }
+
   function requestToken(role, placing) {
     var url = '/token?role=' + role + (pair ? '&pair=' + pair : '') + (placing ? '&placing=1' : '');
-    return fetch(url, { cache: 'no-store' }).then(function (res) {
+    var code = placing && codeNeeded ? $('call-code').value.trim() : '';
+    return fetch(url, { cache: 'no-store', headers: code ? { 'x-access-code': code } : {} }).then(function (res) {
       return res
         .json()
         .catch(function () {
@@ -495,12 +518,20 @@
         .then(function (body) {
           if (res.ok) {
             if (role === 'renter') pair = body.pair;
+            if (body.codeNeeded) askForCode();
             return body.token;
           }
           if (res.status === 503) {
             var notConfigured = new Error('Live calls are off on this server. You can still watch the sample call.');
             notConfigured.code = 'demo_not_configured';
             throw notConfigured;
+          }
+          if (body.error === 'access_code') {
+            askForCode();
+            savedCode('');
+            var refused = new Error(code ? 'That code did not work. Check it and try again.' : CODE_NEEDED);
+            refused.code = 'access_code';
+            throw refused;
           }
           if (body.error === 'daily_limit') {
             throw new Error("Today's demo calls are used up. Watch the sample call, or try again tomorrow.");
@@ -632,7 +663,12 @@
 
   function renterStart() {
     if (sample) stopSample();
-    renterUnregister();
+    if (codeNeeded && !$('call-code').value.trim()) {
+      renterIdle(CODE_NEEDED, true);
+      $('call-code').focus();
+      return;
+    }
+    renter.epoch += 1;
     $('renter-call').disabled = true;
     renterUi.messagesOpen = false;
     newTrip();
@@ -643,8 +679,10 @@
     var epoch = renter.epoch;
     fetchToken('renter', true)
       .then(function (token) {
-        if (epoch !== renter.epoch) return null;
+        if (epoch !== renter.epoch || renter.call) return null;
+        if (codeNeeded) savedCode($('call-code').value.trim());
         if (renter.device) renter.device.destroy();
+        renter.registered = false;
         renter.device = newDevice(token);
         if (!owner.device && !owner.starting) ownerStart();
         renter.device.on('error', function (error) {
@@ -678,11 +716,21 @@
         renterWire(call);
       })
       .catch(function (error) {
-        if (epoch === renter.epoch) renterIdle(callErrorText(error), true);
+        if (epoch !== renter.epoch || renter.call) return;
+        renterIdle(callErrorText(error), true);
+        if (error && error.code === 'access_code') {
+          $('call-code').focus();
+          $('call-code').select();
+        }
       });
   }
 
   $('renter-call').addEventListener('click', renterStart);
+  $('call-code').addEventListener('keydown', function (event) {
+    if (event.key !== 'Enter' || $('renter-call').disabled) return;
+    event.preventDefault();
+    renterStart();
+  });
   $('renter-answer').addEventListener('click', function () {
     if (!renter.call) return;
     setRenter('calling', 'Connecting', false);
