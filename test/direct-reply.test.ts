@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import type { CarOption } from '../src/backend/client.js';
-import { CallRegistry, handleRelaySocket, type RelayDeps } from '../src/relay.js';
+import { CallRegistry, handleRelaySocket, HOLD_ON, type RelayDeps } from '../src/relay.js';
 import { renterDirectReply, renterTools, type RenterBackend } from '../src/tools/renter.js';
 import { done, SequenceProvider, type Step } from './llm/fakes.js';
 
@@ -304,6 +304,21 @@ describe('saying cancel again after the hold is cancelled', () => {
     w.stream.mockClear();
     return w;
   }
+
+  it('cancelsAtOnceWhenTheCallerSpeaksUpBeforeTheOwnerIsRung', async () => {
+    const w = world(use('confirm_with_owner'), use('cancel_hold'), says('It is cancelled.'));
+    await w.search();
+    w.session.facts.customerPhone = '+12025550147';
+    expect(await w.hold('+12025550147')).toContain('Held');
+    await w.say('Okay');
+    expect(w.session.toolHoldingTurn).toBe(true);
+    await w.say('Cancel');
+    expect(w.session.history.at(-1)).toMatchObject({ role: 'assistant', content: 'It is cancelled.' });
+    expect(w.backend.cancelHold).toHaveBeenCalledTimes(1);
+    expect(w.requestOwnerAnswer).not.toHaveBeenCalled();
+    expect(w.socket.sent.map((m) => m.token)).not.toContain(HOLD_ON);
+    expect(w.session.onQueuedPrompt).toBeUndefined();
+  });
 
   it('finishesTheMessageInsteadOfAnnouncingTheCancellationTwice', async () => {
     const w = await cancelled();

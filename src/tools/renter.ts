@@ -734,26 +734,27 @@ function confirmWithOwner(owner: RenterOwnerLink, backend: RenterBackend): ToolR
         if (!ctx?.signal.aborted) ctx?.say(text);
       };
       say(LET_ME_CHECK);
-      if (ctx) await session.playback.finished(ctx.signal);
-      if (ctx?.signal.aborted) return 'Not called: the call dropped before the owner was called.';
-      if (session.queuedPrompt !== undefined && wantsOut(session.queuedPrompt)) return NOT_CALLED_CALLER_SPOKE;
-      const progress = setInterval(() => {
-        if (ctx?.signal.aborted) clearInterval(progress);
-        else say(STILL_WAITING);
-      }, PROGRESS_EVERY_MS);
+      let progress: NodeJS.Timeout | undefined;
+      const askedToStop = new Promise<'stop'>((resolve) => {
+        session.onQueuedPrompt = (text) => {
+          if (holdsBackLink(text)) owner.coordinator.holdBackLink(hold.bookingId);
+          if (wantsOut(text)) resolve('stop');
+        };
+      });
       try {
+        if (ctx) await Promise.race([session.playback.finished(ctx.signal), askedToStop]);
+        if (ctx?.signal.aborted) return 'Not called: the call dropped before the owner was called.';
+        if (session.queuedPrompt !== undefined && wantsOut(session.queuedPrompt)) return NOT_CALLED_CALLER_SPOKE;
+        progress = setInterval(() => {
+          if (ctx?.signal.aborted) clearInterval(progress);
+          else say(STILL_WAITING);
+        }, PROGRESS_EVERY_MS);
         owner.onDemoEvent?.({
           ownerTarget: session.facts.ownerTarget,
           step: 'owner_call',
           detail: `Calling car owner to confirm ${hold.car}`,
         });
         const startedAt = Date.now();
-        const askedToStop = new Promise<'stop'>((resolve) => {
-          session.onQueuedPrompt = (text) => {
-            if (holdsBackLink(text)) owner.coordinator.holdBackLink(hold.bookingId);
-            if (wantsOut(text)) resolve('stop');
-          };
-        });
         const answer = owner.coordinator.requestOwnerAnswer({
           bookingId: hold.bookingId,
           renterCallSid: session.callSid,
