@@ -1,6 +1,6 @@
 import type { ChatMessage } from '../llm/types.js';
 import { toE164 } from '../phone.js';
-import { spokenDigits } from '../speech.js';
+import { phonesIn, spokenDigits } from '../speech.js';
 import { Playback } from './playback.js';
 import { FILLER, STILL_WORKING } from './runner.js';
 
@@ -9,6 +9,7 @@ export type CallRole = 'renter' | 'owner';
 export interface AssistantText {
   role: 'assistant';
   content: string;
+  phoneUnheard?: true;
 }
 
 const KEPT_USER_TURNS = 14;
@@ -117,11 +118,21 @@ function heardPart(content: string, utterance: string): string {
   return withoutLeadIns(utterance);
 }
 
+function forgetUnheardPhone(message: AssistantText, heard: string): void {
+  const phone = phonesIn(message.content).at(-1);
+  if (phone !== undefined && !phonesIn(heard).includes(phone)) message.phoneUnheard = true;
+}
+
+export function dropDuringReply(session: CallSession): void {
+  if (session.currentReply && !session.playback.isQuiet()) forgetUnheardPhone(session.currentReply.message, '');
+}
+
 export function applyInterrupt(session: CallSession, utteranceUntilInterrupt: string): void {
   session.cutOff = { turn: session.turn, heard: utteranceUntilInterrupt };
   const reply = session.currentReply?.turn === session.turn ? session.currentReply : undefined;
   const index = reply ? session.history.indexOf(reply.message) : -1;
   if (reply && index >= 0) {
+    forgetUnheardPhone(reply.message, utteranceUntilInterrupt);
     const heard = heardPart(reply.message.content, utteranceUntilInterrupt);
     if (heard === '') {
       session.history.splice(index, 1);

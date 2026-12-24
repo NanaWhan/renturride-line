@@ -3,7 +3,7 @@ import type { ToolRegistry } from '../agent/runner.js';
 import { wantsOut, type CallSession } from '../agent/session.js';
 import type { BackendClient, CarOption } from '../backend/client.js';
 import type { Coordinator, WaitResult } from '../coordinator.js';
-import { numberWithCountry, spokenPhone } from '../country.js';
+import { acceptedReadBack, numberWithCountry, spokenPhone } from '../country.js';
 import { linkWayFor, type LinkWay } from '../link-way.js';
 import { notAGhanaMobile, toE164 } from '../phone.js';
 import { phonesIn, digitsIn, spokenCedis, spokenDateTime, spokenDigits, spokenReference } from '../speech.js';
@@ -330,9 +330,10 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
         const repliesSince = asked?.phone === phone ? replies.slice(asked.userTurns) : [];
         const turnedDown = agreement.rejected.has(phone) || repliesSince.some((reply) => turnsDown(reply, phone));
         const readAnother = [agreement.asked, agreement.agreed].some((other) => other !== undefined && other !== phone);
-        const askedEarlier = repliesSince.length > 0 && !turnedDown && !readAnother;
+        const unheard = asked !== undefined && (agreement.unheardAtUserTurns ?? -1) >= asked.userTurns;
+        const askedEarlier = repliesSince.length > 0 && !turnedDown && !readAnother && !unheard;
         if (!known && !askedEarlier && agreement.agreed !== phone) {
-          if (asked?.phone !== phone || turnedDown) state.unconfirmedPhone = { phone, userTurns };
+          if (asked?.phone !== phone || turnedDown || unheard) state.unconfirmedPhone = { phone, userTurns };
           const digits = phone.startsWith('+233') ? Array.from(`0${phone.slice(-9)}`).join(' ') : phone;
           if (turnedDown) {
             return `Not held yet: the caller did not agree to ${digits}. Ask for the right number, read it back and wait for their yes before calling create_hold again.`;
@@ -389,6 +390,8 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
         markTaken(session, car.vehicleId);
         session.facts.customerName = parsed.data.customerName;
         session.facts.customerPhone = phone;
+        delete state.phoneReadBack;
+        delete session.facts.numberCallerAgreedTo;
         if (!state.linkWays.has(bookingId)) state.linkWays.set(bookingId, linkWayFor(phone, onDemoPage(session)));
         owner?.onCallerKnown?.({
           ownerTarget: session.facts.ownerTarget,
@@ -592,18 +595,18 @@ export function renterDirectReply(session: CallSession): string | undefined {
   const again = cancelledAlready(session);
   if (again !== undefined) return again;
   const state = stateOf(session);
-  const phone = state.hold || state.pendingHold ? undefined : numberWithCountry(session.history);
-  if (phone !== undefined) {
-    state.phoneReadBack = phone;
-    delete session.facts.numberCallerAgreedTo;
-    return `Thanks. So that's ${spokenPhone(phone)}. Is that right?`;
+  const readBack = state.phoneReadBack;
+  delete state.phoneReadBack;
+  delete session.facts.numberCallerAgreedTo;
+  if (state.hold || state.pendingHold) return undefined;
+  if (readBack !== undefined && acceptedReadBack(session.history, readBack)) {
+    session.facts.numberCallerAgreedTo = `${readBack} (${NUMBER_AGREED})`;
+    return undefined;
   }
-  if (!state.hold && state.phoneReadBack !== undefined && phoneAgreement(session.history).agreed === state.phoneReadBack) {
-    session.facts.numberCallerAgreedTo = `${state.phoneReadBack} (${NUMBER_AGREED})`;
-  } else {
-    delete session.facts.numberCallerAgreedTo;
-  }
-  return undefined;
+  const phone = numberWithCountry(session.history);
+  if (phone === undefined) return undefined;
+  state.phoneReadBack = phone;
+  return `Thanks. So that's ${spokenPhone(phone)}. Is that right?`;
 }
 
 export function renterDropped(session: CallSession, coordinator: Coordinator, tools: ToolRegistry): void {

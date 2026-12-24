@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { runTurn, type ToolRegistry } from './agent/runner.js';
-import { applyInterrupt, CallSession, HOLD_ON, wantsOut, type CallRole } from './agent/session.js';
+import { applyInterrupt, dropDuringReply, CallSession, HOLD_ON, wantsOut, type CallRole } from './agent/session.js';
 import { SilenceWatch, type SilenceLimits } from './agent/silence.js';
 import type { LlmProvider } from './llm/types.js';
 import type { TurnLog } from './metrics.js';
@@ -22,6 +22,7 @@ export interface CallEntry {
   endScheduled: boolean;
   endMissed: boolean;
   replyingTurn: number | undefined;
+  directTurn: number | undefined;
   replyLost: boolean;
   afterEndLogged: boolean;
   finished: boolean;
@@ -149,6 +150,12 @@ function scheduleEnd(entry: CallEntry, delayMs: number): void {
   }, delayMs);
 }
 
+function noteLostReply(entry: CallEntry): void {
+  const directCutOff = entry.directTurn === entry.session.turn && !entry.session.playback.isQuiet();
+  entry.replyLost ||= directCutOff || (!entry.socketOpen && entry.replyingTurn !== undefined);
+  dropDuringReply(entry.session);
+}
+
 function rememberStillThere(session: CallSession): void {
   const last = session.history.at(-1);
   if (last?.role === 'assistant' && 'content' in last) last.content = `${last.content.trimEnd()} ${STILL_THERE}`;
@@ -181,6 +188,7 @@ export function handleRelaySocket(socket: RelaySocket, deps: RelayDeps): { sessi
     if (direct !== undefined) {
       session.startTurn();
       current.replyingTurn = undefined;
+      current.directTurn = session.turn;
       session.queuedPrompt = undefined;
       const message = { role: 'assistant' as const, content: direct };
       session.history.push(message);
@@ -273,6 +281,7 @@ export function handleRelaySocket(socket: RelaySocket, deps: RelayDeps): { sessi
       endScheduled: false,
       endMissed: false,
       replyingTurn: undefined,
+      directTurn: undefined,
       replyLost: false,
       afterEndLogged: false,
       finished: false,
@@ -330,6 +339,7 @@ export function handleRelaySocket(socket: RelaySocket, deps: RelayDeps): { sessi
         clearTimeout(known.ownerFinishTimer);
         known.graceTimer = undefined;
         known.ownerFinishTimer = undefined;
+        if (known.socketOpen && known.session.role === 'renter') noteLostReply(known);
         known.socket = socket;
         known.socketOpen = true;
         entry = known;
@@ -437,7 +447,7 @@ export function handleRelaySocket(socket: RelaySocket, deps: RelayDeps): { sessi
       clearTimeout(current.ownerFinishTimer);
       current.ownerFinishTimer = setTimeout(() => current.session.abort(), deps.ownerFinishMs ?? OWNER_FINISH_MS);
     } else {
-      current.replyLost ||= current.replyingTurn !== undefined;
+      noteLostReply(current);
       current.session.abort();
       deps.onDrop?.(current.session);
     }

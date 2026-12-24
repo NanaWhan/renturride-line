@@ -6,7 +6,7 @@ export interface ToolCall {
 }
 
 export type ChatMessage =
-  | { role: 'system' | 'user' | 'assistant'; content: string }
+  | { role: 'system' | 'user' | 'assistant'; content: string; phoneUnheard?: true }
   | { role: 'assistant'; toolCalls: ToolCall[] }
   | { role: 'tool'; toolCallId: string; name: string; content: string };
 

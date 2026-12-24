@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import type { CarOption } from '../src/backend/client.js';
-import { handleRelaySocket } from '../src/relay.js';
+import { CallRegistry, handleRelaySocket, type RelayDeps } from '../src/relay.js';
 import { renterDirectReply, renterTools, type RenterBackend } from '../src/tools/renter.js';
 import { done, SequenceProvider, type Step } from './llm/fakes.js';
 
@@ -30,24 +30,29 @@ class FakeSocket extends EventEmitter {
   }
 }
 
+const use = (name: string, args = {}): Step[] => [{ type: 'tool_calls', calls: [{ id: name, name, args }] }, done];
+const bookWith = (customerPhone: string) => use('create_hold', { option: 1, customerName: 'Trish', pickupArea: 'Osu', customerPhone });
+
 function world(...steps: Step[][]) {
+  let held = 0;
   const createHold = vi.fn<RenterBackend['createHold']>(async () => ({
     ok: true,
-    value: { bookingId: 'b1', holdExpiresAt: '', totalAmount: 600, totalToPay: 735 },
+    value: { bookingId: `b${++held}`, holdExpiresAt: '', totalAmount: 600, totalToPay: 735 },
   }));
   const backend: RenterBackend = {
     searchCars: async () => ({ ok: true, value: [car] }),
     createHold,
-    cancelHold: async () => ({ ok: true, value: { holdStatus: 'cancelled' } }),
+    cancelHold: vi.fn(async () => ({ ok: true as const, value: { holdStatus: 'cancelled' as const } })),
     paymentLink: async () => ({ ok: true, value: { paymentLink: 'https://pay.test/x', expiresAt: '' } }),
     ownerLink: async () => ({ ok: true, value: { linkExpiresAt: '2027-01-01T00:00:00Z' } }),
     bookingsByPhone: async () => ({ ok: true, value: [] }),
   };
+  const requestOwnerAnswer = vi.fn(async () => ({ outcome: 'yes' as const }));
   const script = new SequenceProvider('groq', steps);
   const stream = vi.fn(script.stream.bind(script));
   const tools = renterTools(backend, {
     coordinator: {
-      requestOwnerAnswer: async () => ({ outcome: 'yes' }),
+      requestOwnerAnswer,
       scheduleCallback: () => 'scheduled',
       cancel: () => undefined,
       holdBackLink: () => undefined,
@@ -57,7 +62,7 @@ function world(...steps: Step[][]) {
   });
   const captions: string[] = [];
   const socket = new FakeSocket();
-  const relay = handleRelaySocket(socket as never, {
+  const deps: RelayDeps = {
     provider: { name: 'groq', stream },
     toolsFor: () => tools,
     systemFor: () => 'SYSTEM',
@@ -65,13 +70,17 @@ function world(...steps: Step[][]) {
     logEvent: () => undefined,
     directReply: renterDirectReply,
     onAssistantReply: (_session, text) => captions.push(text),
-  });
-  socket.receive({
-    type: 'setup',
-    callSid: 'CA1',
-    from: 'client:renter-0a1b2c3d',
-    customParameters: { role: 'renter', ownerTarget: PAGE },
-  });
+    registry: new CallRegistry(),
+  };
+  const relay = handleRelaySocket(socket as never, deps);
+  const setup = { type: 'setup', callSid: 'CA1', from: 'client:renter-0a1b2c3d', customParameters: { role: 'renter', ownerTarget: PAGE } };
+  socket.receive(setup);
+  const reconnect = () => {
+    const back = new FakeSocket();
+    handleRelaySocket(back as never, deps);
+    back.receive(setup);
+    return back;
+  };
   const session = relay.session()!;
   const settle = () => new Promise((resolve) => setTimeout(resolve, 15));
   const say = async (voicePrompt: string) => {
@@ -89,7 +98,23 @@ function world(...steps: Step[][]) {
   const search = () => tools.search_cars!.run({ start: '2027-01-11T10:00:00Z', end: '2027-01-13T18:00:00Z' }, session);
   const hold = (customerPhone: string) =>
     tools.create_hold!.run({ option: 1, customerName: 'Trish', pickupArea: 'Osu', customerPhone }, session);
-  return { session, tools, stream, captions, createHold, say, interruptedAfter, search, hold };
+  const seen = () => JSON.stringify(stream.mock.calls.at(-1)?.[0]);
+  return {
+    requestOwnerAnswer,
+    socket,
+    reconnect,
+    backend,
+    seen,
+    session,
+    tools,
+    stream,
+    captions,
+    createHold,
+    say,
+    interruptedAfter,
+    search,
+    hold,
+  };
 }
 
 describe('naming the country of a number', () => {
@@ -106,14 +131,10 @@ describe('naming the country of a number', () => {
     expect(w.stream).not.toHaveBeenCalled();
     expect(w.captions).toEqual([reply]);
     expect(w.session.history.at(-1)).toEqual({ role: 'assistant', content: reply });
-
-    w.session.history.push({ role: 'user', content: "Yes, that's correct" });
-    expect(await w.hold('+12025550147')).toMatch(/^Held the Honda Civic 2019/);
-    expect(w.createHold.mock.calls[0]?.[0].customerPhone).toBe('+12025550147');
   });
 
-  async function readBackWithCode() {
-    const w = world(says('Model reply.'));
+  async function readBackWithCode(...steps: Step[][]) {
+    const w = world(...(steps.length > 0 ? steps : [says('Model reply.')]));
     await w.search();
     w.session.history.push(
       { role: 'assistant', content: 'What is your mobile number?' },
@@ -128,6 +149,111 @@ describe('naming the country of a number', () => {
     const w = await readBackWithCode();
     expect(await w.say(answer)).toBe('Model reply.');
     expect(JSON.stringify(w.stream.mock.calls[0]?.[0])).toContain('numberCallerAgreedTo: +12025550147');
+  });
+
+  it('booksTheNumberTheCallerAcceptedAndThenDropsTheNote', async () => {
+    const w = await readBackWithCode(bookWith('+12025550147'), says('Held.'), says('Sure.'));
+    expect(await w.say('Yes')).toContain('Held.');
+    expect(w.createHold.mock.calls.map(([hold]) => hold.customerPhone)).toEqual(['+12025550147']);
+    expect(w.seen()).not.toContain('numberCallerAgreedTo');
+    await w.say('Okay');
+    expect(w.seen()).not.toContain('numberCallerAgreedTo');
+  });
+
+  it.each([
+    'Yes, use 212 555 0198 instead.',
+    'Yes, the last digit is eight.',
+    'Cancel.',
+    'How much is it?',
+    'Yes, but call me on another one',
+    'Um.',
+    'Oh, my phone',
+  ])('doesNotCallTheNumberAgreedAfter "%s"', async (answer) => {
+    const w = await readBackWithCode();
+    await w.say(answer);
+    expect(w.seen()).not.toContain('numberCallerAgreedTo');
+  });
+
+  it.each(['Yes, 202 555 0147.', 'Yes, ending in zero one four seven.', 'Yes, on January 11 2027'])(
+    'stillBooksAfter "%s"',
+    async (answer) => {
+      const w = await readBackWithCode(bookWith('+12025550147'), says('Held.'));
+      await w.say(answer);
+      expect(w.createHold).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(['Yes, use 212 555 0198 instead.', 'Yes, the last digit is eight.'])('doesNotBookTheOldNumberAfter "%s"', async (answer) => {
+    const w = await readBackWithCode(bookWith('+12025550147'), says('Let me read it back.'));
+    await w.say(answer);
+    expect(w.createHold).not.toHaveBeenCalled();
+  });
+
+  it('neverBooksAHalfHeardNumber', async () => {
+    const w = world(bookWith('+254712345678'), says('Let me read it back.'));
+    await w.search();
+    w.session.history.push(
+      { role: 'assistant', content: 'What is your mobile number?' },
+      { role: 'user', content: '0712 345 678' },
+      { role: 'assistant', content: 'Which country is that number from?' },
+    );
+    expect(await w.say('Kenya')).toContain('plus two five four, seven one two, three four five, six seven eight');
+    w.interruptedAfter("Thanks. So that's plus two five four, seven one two, three four five");
+    await w.say('Yes');
+    expect(w.createHold).not.toHaveBeenCalled();
+    expect(JSON.stringify(w.stream.mock.calls[0]?.[0])).not.toContain('numberCallerAgreedTo');
+  });
+
+  it('neverBooksAHalfHeardNumberTheToolAskedAboutEarlier', async () => {
+    const w = world(bookWith('+254712345678'), says('Let me read it back.'), bookWith('+254712345678'), says('Held.'));
+    await w.search();
+    w.session.history.push({ role: 'assistant', content: 'What is your mobile number?' }, { role: 'user', content: '0712 345 678' });
+    expect(await w.hold('+254712345678')).toContain('needs a yes first');
+    w.session.history.push({ role: 'assistant', content: 'Which country is that number from?' });
+    await w.say('Kenya');
+    w.interruptedAfter("Thanks. So that's plus two five four");
+    await w.say('Yes');
+    expect(w.createHold).not.toHaveBeenCalled();
+    w.session.history.push({ role: 'assistant', content: 'It is +254712345678. Is that right?' });
+    await w.say('Yes');
+    expect(w.createHold.mock.calls.map(([hold]) => hold.customerPhone)).toEqual(['+254712345678']);
+  });
+
+  it('dropsTheAgreementWhenTheFirstDigitIsCorrected', async () => {
+    const w = await readBackWithCode(says('Anything else?'), bookWith('+12025550147'), says('Let me read it back.'));
+    await w.say('Yes');
+    await w.say('The first digit is seven');
+    expect(w.createHold).not.toHaveBeenCalled();
+  });
+
+  it('asksAgainWhenANewLineReplacesTheOldOneDuringTheReadBack', async () => {
+    const w = await readBackWithCode(bookWith('+12025550147'), says('Let me read it back.'));
+    const back = w.reconnect();
+    w.socket.emit('close');
+    expect(back.sent.map((m) => m.token).join('')).toContain('line dropped');
+    back.receive({ type: 'prompt', voicePrompt: 'Yes', last: true });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(w.stream).toHaveBeenCalled();
+    expect(w.createHold).not.toHaveBeenCalled();
+  });
+
+  it('takesAYesWhenOnlyTheClosingQuestionWasCutOff', async () => {
+    const w = await readBackWithCode();
+    w.interruptedAfter("Thanks. So that's plus one, two zero two, five five five, zero one four seven. Is that");
+    await w.say('Yes');
+    expect(w.seen()).toContain('numberCallerAgreedTo: +12025550147');
+  });
+
+  it('asksAgainWhenTheLineDropsDuringTheReadBack', async () => {
+    const w = await readBackWithCode(bookWith('+12025550147'), says('Let me read it back.'));
+    w.socket.emit('close');
+    const back = w.reconnect();
+    expect(back.sent.map((m) => m.token).join('')).toContain('line dropped');
+    back.receive({ type: 'prompt', voicePrompt: 'Yes', last: true });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(w.stream).toHaveBeenCalled();
+    expect(JSON.stringify(w.stream.mock.calls[0]?.[0])).not.toContain('numberCallerAgreedTo');
+    expect(w.createHold).not.toHaveBeenCalled();
   });
 
   it('doesNotCallTheNumberAgreedWhenTheCallerTurnsItDown', async () => {

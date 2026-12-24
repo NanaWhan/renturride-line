@@ -58,7 +58,7 @@ function isNumberWord(word: string): boolean {
   return /^\d$/.test(word) || DIGIT_WORDS.has(word) || REPEATS.has(word);
 }
 
-export function phonesIn(text: string): string[] {
+export function digitRunsIn(text: string): string[] {
   const runs: string[] = [];
   let run: string[] = [];
   const endRun = () => {
@@ -74,7 +74,11 @@ export function phonesIn(text: string): string[] {
     }
   }
   endRun();
-  return runs.flatMap((digits) => toPhone(digits) ?? []);
+  return runs;
+}
+
+export function phonesIn(text: string): string[] {
+  return digitRunsIn(text).flatMap((digits) => toPhone(digits) ?? []);
 }
 
 const TEENS = ['ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
