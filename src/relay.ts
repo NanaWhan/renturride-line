@@ -98,6 +98,8 @@ export const STILL_THERE = 'Are you still there?';
 export const LINE_DROPPED = 'Sorry, the line dropped for a moment. Are you still there?';
 export const SILENT_GOODBYE = "I can't hear anyone, so I'll hang up now. Call back any time. Goodbye.";
 const SILENCE_CHECK_MS = 1000;
+export const GOODBYE_QUIET_MS = 4000;
+const GOODBYE = /\b(?:good[- ]?bye|bye)\b[^?]*$/i;
 export const MAX_CALL_MS = 5 * 60 * 1000;
 export const MAX_LENGTH_GOODBYE = "We've reached the five minute limit for this call. Thanks for calling RentUrRide. Goodbye.";
 
@@ -159,6 +161,11 @@ function noteLostReply(entry: CallEntry): void {
 function rememberStillThere(session: CallSession): void {
   const last = session.history.at(-1);
   if (last?.role === 'assistant' && 'content' in last) last.content = `${last.content.trimEnd()} ${STILL_THERE}`;
+}
+
+function saidGoodbye(session: CallSession): boolean {
+  const last = session.history.at(-1);
+  return session.role === 'renter' && last?.role === 'assistant' && 'content' in last && GOODBYE.test(last.content);
 }
 
 export function handleRelaySocket(socket: RelaySocket, deps: RelayDeps): { session(): CallSession | undefined } {
@@ -230,6 +237,11 @@ export function handleRelaySocket(socket: RelaySocket, deps: RelayDeps): { sessi
       return;
     }
     if (!current.socketOpen || current.endScheduled) return;
+    if (saidGoodbye(session) && current.silence.quietFor(GOODBYE_QUIET_MS)) {
+      deps.logEvent({ event: 'call_goodbye_end', callSid: session.callSid });
+      scheduleEnd(current, 0);
+      return;
+    }
     const step = current.silence.check();
     if (!step) return;
     const io = {

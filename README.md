@@ -69,7 +69,7 @@ Assistant: The owner confirmed the car is free. I'm texting you the payment link
 - Claude Haiku 5.5 (through OpenRouter) as the main model, with Gemini and then Groq as backups. If a model is slow or stops mid-reply, the next one carries on.
 - Working notes from the model are filtered out before they are spoken.
 - Phone numbers are read back digit by digit, and names the caller spells out are kept exactly.
-- Silence handling: a quiet caller is asked if they are still there, then the call ends.
+- Silence handling: a quiet caller is asked if they are still there, then the call ends. After a goodbye the assistant hangs up by itself.
 - Guards: 5 calls per hour per phone number, 20 calls per hour per open demo page, 8 calls a day in total (`DAILY_CALL_LIMIT`, reset at midnight UTC), 5 minute call limit, a spoken "very busy" message when the models are rate limited, a 5 second backend timeout.
 - Backend wake-up ping when a call or the demo page starts, so a sleeping backend is ready by the time the caller asks for a car.
 

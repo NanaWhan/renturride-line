@@ -39,16 +39,24 @@ export class SilenceWatch {
     }
   }
 
+  quietFor(ms: number): boolean {
+    return this.quietMs() >= ms;
+  }
+
   check(): 'ask' | 'end' | undefined {
-    const now = Date.now();
-    if (this.speakingSince !== undefined && now < this.speakingSince + LONGEST_SPEECH_MS) return undefined;
-    if (now < this.stoppedAt + TRANSCRIPT_WAIT_MS) return undefined;
-    const quietMs = now - Math.max(this.heardAt, this.playback.quietSince());
+    const quietMs = this.quietMs();
     if (this.asked) return quietMs >= this.limits.endMs ? 'end' : undefined;
     if (quietMs < (this.soon ? ASK_SOON_MS : this.limits.askMs)) return undefined;
     this.asked = true;
     this.soon = false;
-    this.heardAt = now;
+    this.heardAt = Date.now();
     return 'ask';
+  }
+
+  private quietMs(): number {
+    const now = Date.now();
+    if (this.speakingSince !== undefined && now < this.speakingSince + LONGEST_SPEECH_MS) return 0;
+    if (now < this.stoppedAt + TRANSCRIPT_WAIT_MS) return 0;
+    return now - Math.max(this.heardAt, this.playback.quietSince());
   }
 }

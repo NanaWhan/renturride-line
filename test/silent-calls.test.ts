@@ -2,7 +2,15 @@ import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CallSession } from '../src/agent/session.js';
 import type { LlmProvider } from '../src/llm/types.js';
-import { handleRelaySocket, OWNER_SILENCE, RENTER_SILENCE, SILENT_GOODBYE, STILL_THERE, type RelayDeps } from '../src/relay.js';
+import {
+  GOODBYE_QUIET_MS,
+  handleRelaySocket,
+  OWNER_SILENCE,
+  RENTER_SILENCE,
+  SILENT_GOODBYE,
+  STILL_THERE,
+  type RelayDeps,
+} from '../src/relay.js';
 import { OWNER_LINES, ownerKeyHandler, ownerSilence, type OwnerCoordinator } from '../src/tools/owner.js';
 import { done, ReplayProvider } from './llm/fakes.js';
 
@@ -79,6 +87,73 @@ describe('silent calls', () => {
     expect(socket.lines().at(-1)).toBe(STILL_THERE);
     expect(session.history.at(-1)).toEqual({ role: 'assistant', content: `${REPLY} ${STILL_THERE}` });
     expect(captions.at(-1)).toBe(STILL_THERE);
+  });
+
+  describe('after the assistant says goodbye', () => {
+    async function told(reply: string, next: string[] = []) {
+      const provider = new ReplayProvider([reply, ...next].map((delta) => [{ type: 'text' as const, delta }, done]));
+      const made = call('renter', {}, provider);
+      made.socket.receive({ type: 'prompt', voicePrompt: 'Thanks, have a good day.', last: true });
+      await vi.advanceTimersByTimeAsync(10);
+      made.socket.receive({ type: 'info', name: 'agentSpeaking', value: 'on' });
+      await vi.advanceTimersByTimeAsync(3000);
+      made.socket.receive({ type: 'info', name: 'agentSpeaking', value: 'off' });
+      return made;
+    }
+    const ended = (made: { socket: FakeSocket }) => made.socket.sent.some((m) => m.type === 'end');
+
+    it.each(['You too, Trish. Goodbye.', 'Goodbye, and enjoy your trip!', "I'll call you back. Good bye!", 'Safe travels. Bye for now.'])(
+      'hangsUpWhenTheCallerStaysQuiet: %s',
+      async (reply) => {
+        const made = await told(reply);
+        await vi.advanceTimersByTimeAsync(GOODBYE_QUIET_MS - 1000);
+        expect(ended(made)).toBe(false);
+        await vi.advanceTimersByTimeAsync(2100);
+        expect(ended(made)).toBe(true);
+        expect(made.socket.lines().join('')).toBe(reply);
+        expect(made.events).toContainEqual({ event: 'call_goodbye_end', callSid: 'CA1' });
+      },
+    );
+
+    it('letsTheGoodbyeFinishPlayingFirst', async () => {
+      const made = call('renter', {}, new ReplayProvider([[{ type: 'text', delta: 'You too. Goodbye.' }, done]]));
+      made.socket.receive({ type: 'prompt', voicePrompt: 'Bye', last: true });
+      made.socket.receive({ type: 'info', name: 'agentSpeaking', value: 'on' });
+      await vi.advanceTimersByTimeAsync(GOODBYE_QUIET_MS + 2000);
+      expect(ended(made)).toBe(false);
+    });
+
+    it('staysOnTheLineWhenTheCallerSpeaksAgain', async () => {
+      const made = await told('You too, Trish. Goodbye.', ['Which booking would you like to cancel?']);
+      await vi.advanceTimersByTimeAsync(2000);
+      made.socket.receive({ type: 'prompt', voicePrompt: 'Wait, cancel it', last: true });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(ended(made)).toBe(false);
+      expect(made.socket.lines().join('')).toBe('You too, Trish. Goodbye.Which booking would you like to cancel?');
+    });
+
+    it('waitsWhileTheCallerIsStillTalking', async () => {
+      const made = await told('You too, Trish. Goodbye.');
+      made.socket.receive({ type: 'info', name: 'clientSpeaking', value: 'on' });
+      await vi.advanceTimersByTimeAsync(GOODBYE_QUIET_MS + 4000);
+      expect(ended(made)).toBe(false);
+    });
+
+    it('staysWhenTheCallerCutTheGoodbyeOff', async () => {
+      const made = await told('You too, Trish. Goodbye.');
+      made.socket.receive({ type: 'interrupt', utteranceUntilInterrupt: 'You too, Trish.', durationUntilInterruptMs: 900 });
+      await vi.advanceTimersByTimeAsync(GOODBYE_QUIET_MS + 4000);
+      expect(ended(made)).toBe(false);
+    });
+
+    it.each(['Before you say goodbye, what is your number?', 'Goodbye? Or shall I look for another car?', 'Your car is booked.', REPLY])(
+      'staysOnTheLineAfter: %s',
+      async (reply) => {
+        const made = await told(reply);
+        await vi.advanceTimersByTimeAsync(GOODBYE_QUIET_MS + 8000);
+        expect(ended(made)).toBe(false);
+      },
+    );
   });
 
   it('keepsQuietWhileTheRenterWaitsForTheOwner', async () => {
