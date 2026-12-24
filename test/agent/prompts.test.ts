@@ -109,8 +109,8 @@ describe('systemPromptFor', () => {
 
   it('renterPromptQuotesTheFullPriceAndSaysThousandsInFull', () => {
     const prompt = systemPromptFor('renter', now);
-    expect(prompt).toMatch(/daily prices with the total to pay/i);
-    expect(prompt).toMatch(/totals include insurance and fees/i);
+    expect(prompt).toMatch(/daily price and total to pay with insurance and fees/i);
+    expect(prompt).toMatch(/say a car's total before they book it/i);
     expect(prompt).toMatch(/one thousand five hundred, never fifteen hundred/i);
   });
 
@@ -118,7 +118,6 @@ describe('systemPromptFor', () => {
     const prompt = systemPromptFor('renter', now);
     expect(prompt).toMatch(/to cancel, call cancel_hold at once/i);
     expect(prompt).toMatch(/say the name back/i);
-    expect(prompt).toMatch(/spell it/i);
   });
 
   it('renterPromptNeverHoldsUpASearchForTheArea', () => {
@@ -127,8 +126,16 @@ describe('systemPromptFor', () => {
     expect(prompt).not.toMatch(/times and area/);
   });
 
-  it('renterPromptNamesCarsAndPricesAfterASearch', () => {
-    expect(systemPromptFor('renter', now)).toMatch(/after a search, always say the car names and daily prices/i);
+  it('renterPromptOffersOneCarFirstAndMoreOnlyWhenAsked', () => {
+    const prompt = systemPromptFor('renter', now);
+    expect(prompt).toMatch(/after a search, offer one car only, the best match/i);
+    expect(prompt).toMatch(/if they ask what else there is, name at most two more, with daily prices only/i);
+    expect(prompt).toMatch(/recommend one real car/i);
+    expect(prompt).not.toMatch(/at most three|one or two real cars/i);
+  });
+
+  it('renterPromptOnlyAsksForASpellingWhenTheNameIsWrong', () => {
+    expect(systemPromptFor('renter', now)).toMatch(/ask for a spelling only if they say it is wrong/i);
   });
 
   it('renterPromptListsTheComingDaysSoTheModelNeverWorksOutDates', () => {

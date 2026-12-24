@@ -52,7 +52,7 @@ For a real call, Twilio fetches `POST /voice/owner?bookingId=...`, which returns
 
 The answer goes to the backend (`owner-answer`, channel `call`). The backend records it, and on "no" blocks the car for the owner's dates. The renter's waiting tool call then returns: yes lets the agent send the payment link, no or no answer makes it offer another car.
 
-While waiting, the renter hears "Let me check with the owner. Stay on the line, it takes about a minute." and then "Still waiting for the owner." every 10 seconds.
+While waiting, the renter hears "Let me check with the owner. Stay on the line, it takes about a minute." (only the second sentence if the assistant already mentioned the owner) and then "Still waiting for the owner." every 10 seconds.
 
 ## Cancelling
 

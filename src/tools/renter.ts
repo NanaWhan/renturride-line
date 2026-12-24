@@ -56,7 +56,8 @@ export interface RenterOwnerLink {
   onCallerKnown?(notice: CallerKnownNotice): void;
 }
 
-export const LET_ME_CHECK = 'Let me check with the owner. Stay on the line, it takes about a minute. ';
+const STAY_ON_THE_LINE = 'Stay on the line, it takes about a minute. ';
+export const LET_ME_CHECK = `Let me check with the owner. ${STAY_ON_THE_LINE}`;
 export const STILL_WAITING = 'Still waiting for the owner. ';
 const PROGRESS_EVERY_MS = 10000;
 
@@ -268,6 +269,7 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
           ...whereTheyAre(result.value, q.area),
           ...result.value.map(describeOption),
           'Totals to pay include insurance and fees.',
+          'Offer the caller only the best match for now, without repeating the dates.',
           ...priceDifferences(result.value),
           'Speech to text can mishear car names: if the caller asked for something that sounds like one of these, such as real for Rio, taxi for Tucson or are four for RAV4, they mean that car.',
         ].join(' ');
@@ -404,7 +406,7 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
           step: 'hold',
           detail: `Held ${car.name} for 30 min (GHS ${result.value.totalToPay.toFixed(2)})`,
         });
-        return `Held the ${car.name} for 30 minutes, ${spokenCedis(result.value.totalToPay)} in total to pay, insurance and fees included. Next, the owner must confirm the car is free.`;
+        return `Held the ${car.name} for 30 minutes, ${spokenCedis(result.value.totalToPay)} in total to pay, insurance and fees included. Say only that it is held, then call confirm_with_owner, which tells the caller the owner is being asked.`;
       },
     },
 
@@ -566,10 +568,16 @@ function holdsBackLink(text: string): boolean {
 const CANCEL_AGAIN =
   /^\W*(?:(?:yes|yeah|no|ok|okay|please|just|hello|i said|i want to|i['’]d like to)\W+)*cancel(?:\W+(?:it|that|this|now|please|cancel|the (?:hold|booking|car)))*\W*$/i;
 
+function saidThisTurn(session: CallSession): string {
+  const { currentReply, turn } = session;
+  if (!currentReply) return '';
+  return currentReply.turn === turn ? currentReply.message.content : '';
+}
+
 function noteWhatWasHeard(session: CallSession): void {
   const { cancelled } = stateOf(session);
   if (!cancelled) return;
-  const reply = session.currentReply?.turn === session.turn ? session.currentReply.message.content : '';
+  const reply = saidThisTurn(session);
   const heard = session.cutOff?.turn === session.turn ? session.cutOff.heard : reply;
   for (const sentence of heard.match(/[^.!?]+/g) ?? []) {
     if (/\bcancell?ed\b/i.test(sentence)) cancelled.told.add('cancelled');
@@ -710,7 +718,7 @@ function describeOwnerResult(car: string, result: WaitResult): string {
     return 'The owner answered, but I could not save the answer because of a system problem. Apologise, and offer another option from the search or to try again later.';
   }
   if (result.outcome === 'yes')
-    return `The owner confirmed the ${car} is free. Now call send_payment_link, without asking the caller again.`;
+    return `The owner confirmed the ${car} is free. Say that in a few words and call send_payment_link in the same reply, without asking the caller again. After that, do not say again that the owner confirmed.`;
   if (result.outcome === 'no') {
     const until = result.busyUntil ? ` It is busy until ${spokenDateTime(result.busyUntil)}.` : '';
     return `The owner said the ${car} is not free.${until} Offer another option from the search.`;
@@ -733,7 +741,7 @@ function confirmWithOwner(owner: RenterOwnerLink, backend: RenterBackend): ToolR
       const say = (text: string) => {
         if (!ctx?.signal.aborted) ctx?.say(text);
       };
-      say(LET_ME_CHECK);
+      say(/\bowner\b/i.test(saidThisTurn(session)) ? STAY_ON_THE_LINE : LET_ME_CHECK);
       let progress: NodeJS.Timeout | undefined;
       const askedToStop = new Promise<'stop'>((resolve) => {
         session.onQueuedPrompt = (text) => {

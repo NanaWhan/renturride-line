@@ -224,6 +224,7 @@ describe('renter tools', () => {
       'Option 2: Honda Fit 2018, manual, three hundred cedis a day, seven hundred and thirty-five cedis in total to pay.',
     );
     expect(text).toContain('Totals to pay include insurance and fees.');
+    expect(text).toContain('Offer the caller only the best match for now, without repeating the dates.');
   });
 
   it.each([
@@ -290,6 +291,7 @@ describe('renter tools', () => {
       ],
     });
     expect(text).toContain('Held the Honda Fit 2018 for 30 minutes');
+    expect(text).toContain('Say only that it is held, then call confirm_with_owner, which tells the caller the owner is being asked.');
     expect(s.facts.heldCar).toBe('Honda Fit 2018');
   });
 
@@ -819,7 +821,9 @@ describe('confirm_with_owner', () => {
     const backendFake = fakeBackend();
     const { tools, s } = await held(fakeOwner({ outcome: 'yes' }).owner, backendFake.backend);
     const text = await tools.confirm_with_owner!.run({}, s, ctx().ctx);
-    expect(text).toBe('The owner confirmed the Toyota Corolla 2019 is free. Now call send_payment_link, without asking the caller again.');
+    expect(text).toBe(
+      'The owner confirmed the Toyota Corolla 2019 is free. Say that in a few words and call send_payment_link in the same reply, without asking the caller again. After that, do not say again that the owner confirmed.',
+    );
     expect(await tools.send_payment_link!.run({}, s)).toBe(
       'Payment link sent by text message to the caller, to the number ending in four five six. Booking reference is RR-1001, said as R R one zero zero one. Tell the caller their booking reference.',
     );
@@ -977,6 +981,25 @@ describe('confirm_with_owner', () => {
     const tools = renterTools(fakeBackend().backend, f.owner);
     expect(await tools.confirm_with_owner!.run({}, session(), ctx().ctx)).toBe('Error: hold a car first, then confirm with the owner.');
     expect(f.requests).toEqual([]);
+  });
+
+  it.each([
+    ["The Corolla is held for you. I'll check with the owner now.", 'Stay on the line, it takes about a minute. '],
+    ['The Corolla is held for you.', LET_ME_CHECK],
+  ])('announcesTheOwnerCheckOnlyOnce: %s', async (content, line) => {
+    const { tools, s } = await held(fakeOwner({ outcome: 'yes' }).owner);
+    s.currentReply = { turn: s.turn, message: { role: 'assistant', content } };
+    const c = ctx();
+    await tools.confirm_with_owner!.run({}, s, c.ctx);
+    expect(c.said).toEqual([line]);
+  });
+
+  it('saysTheFullOwnerLineWhenOnlyAnEarlierTurnMentionedTheOwner', async () => {
+    const { tools, s } = await held(fakeOwner({ outcome: 'yes' }).owner);
+    s.currentReply = { turn: s.turn - 1, message: { role: 'assistant', content: 'The owner said no.' } };
+    const c = ctx();
+    await tools.confirm_with_owner!.run({}, s, c.ctx);
+    expect(c.said).toEqual([LET_ME_CHECK]);
   });
 
   it('saysLetMeCheckThenProgressEvery10s', async () => {
