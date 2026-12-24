@@ -73,6 +73,7 @@ interface RenterState {
   linkSent: Set<string>;
   linkWays: Map<string, LinkWay>;
   cancelledCar?: string;
+  cancelled?: { car: string; linkSent: boolean; at: number };
   missingPhoneAtUserTurns?: number;
   unconfirmedPhone?: { phone: string; userTurns: number };
   phoneReadBack?: string;
@@ -559,11 +560,37 @@ function holdsBackLink(text: string): boolean {
   return /\bcancel\b/i.test(text) ? clearCancel(text) : CHANGES_THE_REQUEST.test(text);
 }
 
+const CANCEL_AGAIN =
+  /^\W*(?:(?:yes|yeah|no|ok|okay|please|just|hello|i said|i want to|i['’]d like to)\W+)*cancel(?:\W+(?:it|that|this|now|please|cancel|the (?:hold|booking|car)))*\W*$/i;
+const ANYTHING_ELSE = 'Do you need anything else?';
+
+function cancelledAlready(session: CallSession): string | undefined {
+  const { cancelled, hold, pendingHold, cancelling } = stateOf(session);
+  if (!cancelled || hold || pendingHold || cancelling) return undefined;
+  const since = session.history.slice(cancelled.at).flatMap((m) => ('content' in m ? [m] : []));
+  if (!since.every((m) => m.role !== 'user' || CANCEL_AGAIN.test(m.content))) return undefined;
+  if (!CANCEL_AGAIN.test(userReplies(session).at(-1) ?? '')) return undefined;
+  const cutReply = session.cutOff?.turn === session.turn ? session.currentReply?.message : undefined;
+  const heard = since
+    .flatMap((m) => (m.role === 'assistant' ? [m === cutReply ? (session.cutOff?.heard ?? '') : m.content] : []))
+    .join(' ');
+  return [
+    /\bcancel/i.test(heard) ? '' : `Your hold on the ${cancelled.car} is cancelled.`,
+    /\bcharged?\b/i.test(heard) ? '' : 'Nothing was charged.',
+    !cancelled.linkSent || /\blink\b/i.test(heard) ? '' : "Please don't pay the link you were sent.",
+    ANYTHING_ELSE,
+  ]
+    .filter((part) => part !== '')
+    .join(' ');
+}
+
 const NUMBER_AGREED =
   'the caller just gave this number and accepted it, so do not read it back or ask about its country, call create_hold with it';
 
 export function renterDirectReply(session: CallSession): string | undefined {
   if (session.role !== 'renter' || session.endRequested) return undefined;
+  const again = cancelledAlready(session);
+  if (again !== undefined) return again;
   const state = stateOf(session);
   const phone = state.hold || state.pendingHold ? undefined : numberWithCountry(session.history);
   if (phone !== undefined) {
@@ -652,6 +679,7 @@ async function cancelSavedHold(
   owner?.onDemoEvent?.({ ownerTarget: session.facts.ownerTarget, step: 'cancelled', detail: `Cancelled the hold on ${hold.car}` });
   if (state.hold?.bookingId === hold.bookingId) {
     state.cancelledCar = hold.car;
+    state.cancelled = { car: hold.car, linkSent: sent, at: session.history.length };
     delete state.hold;
     delete session.facts.heldCar;
     if (sent) delete session.facts.bookingReference;

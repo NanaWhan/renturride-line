@@ -26,6 +26,7 @@ export class CallSession {
   facts: Record<string, string> = {};
   turn = 0;
   currentReply: { turn: number; message: AssistantText } | undefined;
+  cutOff: { turn: number; heard: string } | undefined;
   endRequested = false;
   toolHoldingTurn = false;
   queuedPrompt: string | undefined;
@@ -117,6 +118,7 @@ function heardPart(content: string, utterance: string): string {
 }
 
 export function applyInterrupt(session: CallSession, utteranceUntilInterrupt: string): void {
+  session.cutOff = { turn: session.turn, heard: utteranceUntilInterrupt };
   const reply = session.currentReply?.turn === session.turn ? session.currentReply : undefined;
   const index = reply ? session.history.indexOf(reply.message) : -1;
   if (reply && index >= 0) {
