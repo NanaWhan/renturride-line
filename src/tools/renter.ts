@@ -73,7 +73,7 @@ interface RenterState {
   linkSent: Set<string>;
   linkWays: Map<string, LinkWay>;
   cancelledCar?: string;
-  cancelled?: { car: string; linkSent: boolean; at: number };
+  cancelled?: { bookingId: string; car: string; linkSent: boolean; at: number; told: Set<'cancelled' | 'charged' | 'link'> };
   missingPhoneAtUserTurns?: number;
   unconfirmedPhone?: { phone: string; userTurns: number };
   phoneReadBack?: string;
@@ -565,23 +565,31 @@ function holdsBackLink(text: string): boolean {
 
 const CANCEL_AGAIN =
   /^\W*(?:(?:yes|yeah|no|ok|okay|please|just|hello|i said|i want to|i['’]d like to)\W+)*cancel(?:\W+(?:it|that|this|now|please|cancel|the (?:hold|booking|car)))*\W*$/i;
-const ANYTHING_ELSE = 'Do you need anything else?';
+
+function noteWhatWasHeard(session: CallSession): void {
+  const { cancelled } = stateOf(session);
+  if (!cancelled) return;
+  const reply = session.currentReply?.turn === session.turn ? session.currentReply.message.content : '';
+  const heard = session.cutOff?.turn === session.turn ? session.cutOff.heard : reply;
+  for (const sentence of heard.match(/[^.!?]+/g) ?? []) {
+    if (/\bcancell?ed\b/i.test(sentence)) cancelled.told.add('cancelled');
+    if (/\bcharged?\b/i.test(sentence)) cancelled.told.add('charged');
+    if (/\blink\b/i.test(sentence) && /n['’]t\b|\bnot\b|\bignore\b/i.test(sentence)) cancelled.told.add('link');
+  }
+}
 
 function cancelledAlready(session: CallSession): string | undefined {
-  const { cancelled, hold, pendingHold, cancelling } = stateOf(session);
+  const { cancelled, hold, pendingHold, cancelling, linkSent, sending } = stateOf(session);
   if (!cancelled || hold || pendingHold || cancelling) return undefined;
-  const since = session.history.slice(cancelled.at).flatMap((m) => ('content' in m ? [m] : []));
-  if (!since.every((m) => m.role !== 'user' || CANCEL_AGAIN.test(m.content))) return undefined;
-  if (!CANCEL_AGAIN.test(userReplies(session).at(-1) ?? '')) return undefined;
-  const cutReply = session.cutOff?.turn === session.turn ? session.currentReply?.message : undefined;
-  const heard = since
-    .flatMap((m) => (m.role === 'assistant' ? [m === cutReply ? (session.cutOff?.heard ?? '') : m.content] : []))
-    .join(' ');
+  const since = session.history.slice(cancelled.at).flatMap((m) => (m.role === 'user' ? [m.content] : []));
+  if (since.length === 0 || !since.every((text) => CANCEL_AGAIN.test(text))) return undefined;
+  const { bookingId, told } = cancelled;
+  const linkOut = cancelled.linkSent || linkSent.has(bookingId) || sending === bookingId;
   return [
-    /\bcancel/i.test(heard) ? '' : `Your hold on the ${cancelled.car} is cancelled.`,
-    /\bcharged?\b/i.test(heard) ? '' : 'Nothing was charged.',
-    !cancelled.linkSent || /\blink\b/i.test(heard) ? '' : "Please don't pay the link you were sent.",
-    ANYTHING_ELSE,
+    told.has('cancelled') ? '' : `Your hold on the ${cancelled.car} is cancelled.`,
+    told.has('charged') ? '' : 'Nothing was charged.',
+    !linkOut || linkWayOf(session, bookingId) === 'none' || told.has('link') ? '' : "Please don't use the payment link.",
+    'Do you need anything else?',
   ]
     .filter((part) => part !== '')
     .join(' ');
@@ -592,6 +600,7 @@ const NUMBER_AGREED =
 
 export function renterDirectReply(session: CallSession): string | undefined {
   if (session.role !== 'renter' || session.endRequested) return undefined;
+  noteWhatWasHeard(session);
   const again = cancelledAlready(session);
   if (again !== undefined) return again;
   const state = stateOf(session);
@@ -635,6 +644,7 @@ function retireHold(bookingId: string, state: RenterState, backend: RenterBacken
 
 async function cancelHold(backend: RenterBackend, owner: RenterOwnerLink | undefined, session: CallSession): Promise<string> {
   const state = stateOf(session);
+  const at = session.history.length;
   const pending = state.pendingHold;
   if (pending) {
     const previous = state.hold?.bookingId;
@@ -652,7 +662,7 @@ async function cancelHold(backend: RenterBackend, owner: RenterOwnerLink | undef
   }
   if (state.cancelling?.bookingId === hold.bookingId) return state.cancelling.request;
   owner?.coordinator.holdBackLink(hold.bookingId);
-  const request = cancelSavedHold(backend, owner, session, hold);
+  const request = cancelSavedHold(backend, owner, session, hold, at);
   state.cancelling = { bookingId: hold.bookingId, request };
   try {
     return await request;
@@ -666,6 +676,7 @@ async function cancelSavedHold(
   owner: RenterOwnerLink | undefined,
   session: CallSession,
   hold: NonNullable<RenterState['hold']>,
+  at: number,
 ): Promise<string> {
   const state = stateOf(session);
   let result = await backend.cancelHold(hold.bookingId).catch(() => null);
@@ -682,7 +693,7 @@ async function cancelSavedHold(
   owner?.onDemoEvent?.({ ownerTarget: session.facts.ownerTarget, step: 'cancelled', detail: `Cancelled the hold on ${hold.car}` });
   if (state.hold?.bookingId === hold.bookingId) {
     state.cancelledCar = hold.car;
-    state.cancelled = { car: hold.car, linkSent: sent, at: session.history.length };
+    state.cancelled = { bookingId: hold.bookingId, car: hold.car, linkSent: sent, at, told: new Set() };
     delete state.hold;
     delete session.facts.heldCar;
     if (sent) delete session.facts.bookingReference;

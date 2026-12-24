@@ -277,20 +277,29 @@ describe('naming the country of a number', () => {
 });
 
 describe('saying cancel again after the hold is cancelled', () => {
-  async function cancelled(sendLink = false, ...steps: Step[][]) {
+  async function cancelled(sendLink = false, { page = true, late = false, reply = '', then = [] as Step[][] } = {}) {
     const w = world(
       [{ type: 'tool_calls', calls: [{ id: 't1', name: 'cancel_hold', args: {} }] }, done],
       says("Your hold on the Honda Civic is cancelled. Nothing was charged. Please don't pay the link. Anything else?"),
-      ...steps,
+      ...(reply ? [says(reply)] : then),
     );
+    if (!page) delete w.session.facts.ownerTarget;
+    let deliver: () => void = () => undefined;
+    if (late) {
+      const link = { ok: true as const, value: { paymentLink: 'https://pay.test/x', expiresAt: '' } };
+      w.backend.paymentLink = () => new Promise((resolve) => (deliver = () => resolve(link)));
+    }
     await w.search();
     w.session.facts.customerPhone = '+12025550147';
     await w.hold('+12025550147');
     if (sendLink) {
       await w.tools.confirm_with_owner!.run({}, w.session);
-      await w.tools.send_payment_link!.run({}, w.session);
+      const sending = w.tools.send_payment_link!.run({}, w.session);
+      if (!late) await sending;
     }
     await w.say('Cancel.');
+    deliver();
+    await new Promise((resolve) => setTimeout(resolve, 5));
     expect(w.stream).toHaveBeenCalledTimes(2);
     w.stream.mockClear();
     return w;
@@ -306,14 +315,14 @@ describe('saying cancel again after the hold is cancelled', () => {
   it('stillWarnsAboutALinkThatWasSentWhenThatPartWasCutOff', async () => {
     const w = await cancelled(true);
     w.interruptedAfter('Your hold on the Honda Civic is cancelled.');
-    expect(await w.say('Cancel it.')).toBe("Nothing was charged. Please don't pay the link you were sent. Do you need anything else?");
+    expect(await w.say('Cancel it.')).toBe("Nothing was charged. Please don't use the payment link. Do you need anything else?");
   });
 
   it('saysTheWholeMessageWhenNoneOfItWasHeard', async () => {
     const w = await cancelled(true);
     w.interruptedAfter('');
     expect(await w.say('Cancel. Cancel it, please.')).toBe(
-      "Your hold on the Honda Civic 2019 is cancelled. Nothing was charged. Please don't pay the link you were sent. Do you need anything else?",
+      "Your hold on the Honda Civic 2019 is cancelled. Nothing was charged. Please don't use the payment link. Do you need anything else?",
     );
   });
 
@@ -333,16 +342,84 @@ describe('saying cancel again after the hold is cancelled', () => {
   it.each(['Cancel my other booking', 'Can you cancel it?', "Don't cancel", 'Actually I want the Kia'])(
     'lets the assistant answer "%s"',
     async (text) => {
-      const w = await cancelled(false, says('Model reply.'));
+      const w = await cancelled(false, { reply: 'Model reply.' });
       expect(await w.say(text)).toBe('Model reply.');
     },
   );
 
-  it('letsTheAssistantCancelANewHold', async () => {
-    const w = await cancelled(false, says('Model reply.'));
+  it('cancelsANewHoldInsteadOfRepeatingTheOldMessage', async () => {
+    const w = await cancelled(false, { then: [use('cancel_hold'), says('The new one is cancelled.')] });
     await w.search();
     await w.hold('+12025550147');
     w.session.history.push({ role: 'assistant', content: 'It is held. You can cancel any time.' });
-    expect(await w.say('Cancel')).toBe('Model reply.');
+    expect(await w.say('Cancel')).toContain('The new one is cancelled.');
+    expect(vi.mocked(w.backend.cancelHold).mock.calls).toEqual([['b1'], ['b2']]);
+  });
+
+  it('doesNotSayCancelledAgainWhenTheCallerCutInRightAfterTheWord', async () => {
+    const w = await cancelled();
+    w.interruptedAfter('Let me check. Your hold on the Honda Civic is cancelled');
+    expect(await w.say('Cancel')).toBe('Nothing was charged. Do you need anything else?');
+  });
+
+  it('warnsAgainWhenOnlyTheWordsPaymentLinkWereHeard', async () => {
+    const w = await cancelled(true);
+    w.interruptedAfter('Your hold on the Honda Civic is cancelled. Nothing was charged. The payment link');
+    expect(await w.say('Cancel')).toBe("Please don't use the payment link. Do you need anything else?");
+  });
+
+  it('keepsWhatWasMissedThroughAThirdCancel', async () => {
+    const w = await cancelled(true);
+    w.interruptedAfter('Let me check. Your hold on the Honda Civic is cancelled.');
+    await w.say('Cancel');
+    w.interruptedAfter('');
+    expect(await w.say('Cancel')).toBe("Nothing was charged. Please don't use the payment link. Do you need anything else?");
+  });
+
+  it('saysNothingOfALinkThatNeverReachedAForeignPhoneCaller', async () => {
+    const w = await cancelled(true, { page: false });
+    w.interruptedAfter('Your hold on the Honda Civic is cancelled.');
+    expect(await w.say('Cancel')).toBe('Nothing was charged. Do you need anything else?');
+  });
+
+  it('warnsAboutALinkThatFinishedSendingAfterTheCancel', async () => {
+    const w = await cancelled(true, { late: true });
+    w.interruptedAfter('Your hold on the Honda Civic is cancelled.');
+    expect(await w.say('Cancel')).toBe("Nothing was charged. Please don't use the payment link. Do you need anything else?");
+  });
+
+  it('leavesCancelItToTheAssistantWhenAnotherBookingCameUpWhileTheHoldWasSaving', async () => {
+    const w = world(says('Which booking do you mean?'), says('Model reply.'));
+    await w.search();
+    w.session.facts.customerPhone = '+12025550147';
+    let save: () => void = () => undefined;
+    w.createHold.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          save = () => resolve({ ok: true, value: { bookingId: 'b1', holdExpiresAt: '', totalAmount: 600, totalToPay: 735 } });
+        }),
+    );
+    const holding = w.hold('+12025550147');
+    w.session.history.push({ role: 'user', content: 'Cancel the Civic.' });
+    const cancelling = w.tools.cancel_hold!.run({}, w.session);
+    await w.say('I also need to cancel my other booking, RR-1002.');
+    save();
+    await Promise.all([holding, cancelling]);
+    expect(await w.say('Cancel it.')).toBe('Model reply.');
+  });
+
+  it('leavesCancelItToTheAssistantWhenAnotherBookingCameUpWhileCancelling', async () => {
+    const w = world(says('Which booking do you mean?'), says('Model reply.'));
+    await w.search();
+    w.session.facts.customerPhone = '+12025550147';
+    await w.hold('+12025550147');
+    let finish: () => void = () => undefined;
+    w.backend.cancelHold = () => new Promise((resolve) => (finish = () => resolve({ ok: true, value: { holdStatus: 'cancelled' } })));
+    w.session.history.push({ role: 'user', content: 'Cancel the Civic.' });
+    const cancelling = w.tools.cancel_hold!.run({}, w.session);
+    await w.say('I also need to cancel my other booking, RR-1002.');
+    finish();
+    await cancelling;
+    expect(await w.say('Cancel it.')).toBe('Model reply.');
   });
 });
