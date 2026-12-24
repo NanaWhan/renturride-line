@@ -82,7 +82,7 @@ const SKIPPED_FOR_CALLER = 'Not done: the caller said something while waiting. R
 const WORKING_NOTE = new RegExp(
   [
     String.raw`\bISO\b|\d{2}:\d{2}Z|\bthe (?:caller|user)\b`,
-    String.raw`\b(?:the|my) (?:rules?|instructions?) (?:says?|tells?)\b|\bper (?:the|my) (?:rules?|instructions?)\b|\bthe search needs\b`,
+    String.raw`\b(?:the|my) (?:rules?|instructions?) (?:says?|tells?)\b|\bper (?:(?:the|my) )?(?:rules?|instructions?)\b|\bthe search needs\b`,
     String.raw`^\s*I need to\b.*(?:\bsearch(?:_cars)?\b|\d{4}-\d\d-\d\d)`,
   ].join('|'),
   'i',
@@ -93,6 +93,8 @@ const NOTE_OPENINGS = [
   'i need to',
   'per the',
   'per my',
+  'per rule',
+  'per instruction',
   'actually',
   'the search',
   'the caller',

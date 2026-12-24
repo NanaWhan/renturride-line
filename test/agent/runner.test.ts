@@ -636,6 +636,7 @@ describe('words after let me check', () => {
     "Per the rules, I need the pickup area before searching, so I'll ask for it. ",
     'Actually, the search needs the area. ',
     'The user wants a Rio. ',
+    'Per instructions, search tomorrow at ten AM with no area filter. ',
     'My instructions say to search straight away. ',
   ])('neverSaysItsOwnThinkingBeforeATool: %s', async (note) => {
     const t = setup();
@@ -659,6 +660,13 @@ describe('words after let me check', () => {
     await runTurn(t.session, new ReplayProvider([toolTurn(), reply]), t.tools, t.send, t.opts);
     expect(t.text().trim()).toBe('What time?');
     expect(JSON.stringify(t.session.history)).not.toContain(note);
+  });
+
+  it('dropsTheRulesItReadsOutAfterATool', async () => {
+    const t = setup();
+    const reply = [...parts('Per ', 'instructions, ', 'name one car. ', 'The Rio is free.'), done];
+    await runTurn(t.session, new ReplayProvider([toolTurn(), reply]), t.tools, t.send, t.opts);
+    expect(t.text().trim()).toBe('The Rio is free.');
   });
 
   it.each([
