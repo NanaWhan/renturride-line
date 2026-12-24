@@ -329,17 +329,17 @@ describe('relay hooks for owner calls', () => {
     expect(socket.tokens()).toBe('Goodbye.');
   });
 
-  it('endsAtTenMinutes', async () => {
+  it('endsAtFiveMinutes', async () => {
     vi.useFakeTimers();
     try {
       const socket = new FakeSocket();
       handleRelaySocket(socket, { ...deps(new ReplayProvider([])), endDelayMs: 5000, silenceLimits: NEVER_SILENT });
       socket.receive(setupMsg('renter'));
-      await vi.advanceTimersByTimeAsync(10 * 60 * 1000 - 1);
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000 - 1);
       expect(socket.sent).toEqual([]);
       await vi.advanceTimersByTimeAsync(1);
       expect(socket.sent).toEqual([{ type: 'text', token: MAX_LENGTH_GOODBYE, last: true }]);
-      expect(MAX_LENGTH_GOODBYE).toBe("We've reached the ten minute limit for this call. Thanks for calling RentUrRide. Goodbye.");
+      expect(MAX_LENGTH_GOODBYE).toBe("We've reached the five minute limit for this call. Thanks for calling RentUrRide. Goodbye.");
       await vi.advanceTimersByTimeAsync(5000);
       expect(socket.sent.at(-1)).toEqual({ type: 'end' });
     } finally {

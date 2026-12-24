@@ -98,8 +98,8 @@ export const STILL_THERE = 'Are you still there?';
 export const LINE_DROPPED = 'Sorry, the line dropped for a moment. Are you still there?';
 export const SILENT_GOODBYE = "I can't hear anyone, so I'll hang up now. Call back any time. Goodbye.";
 const SILENCE_CHECK_MS = 1000;
-export const MAX_CALL_MS = 10 * 60 * 1000;
-export const MAX_LENGTH_GOODBYE = "We've reached the ten minute limit for this call. Thanks for calling RentUrRide. Goodbye.";
+export const MAX_CALL_MS = 5 * 60 * 1000;
+export const MAX_LENGTH_GOODBYE = "We've reached the five minute limit for this call. Thanks for calling RentUrRide. Goodbye.";
 
 const CLIENT_TARGET = /^client:[A-Za-z0-9_-]+$/;
 
