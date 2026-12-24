@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import formbody from '@fastify/formbody';
 import websocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import { z } from 'zod';
 import { systemPromptFor } from './agent/prompts.js';
 import { BackendClient } from './backend/client.js';
 import { BackendWaker } from './backend/wake.js';
@@ -17,7 +18,7 @@ import { logTurn } from './metrics.js';
 import { CallRegistry, handleRelaySocket, OWNER_FINISH_MS, type RelayDeps } from './relay.js';
 import { ownerGreeting, ownerKeyHandler, ownerSilence, ownerTools } from './tools/owner.js';
 import { renterDropped, renterTools, type PaymentLinkNotice } from './tools/renter.js';
-import { ownerCallPlacer, renterCallbackPlacer } from './twilio/calls.js';
+import { callCanceller, ownerCallPlacer, renterCallbackPlacer } from './twilio/calls.js';
 import {
   demoConfigured,
   newPair,
@@ -27,7 +28,7 @@ import {
   RENTER_CLIENT_PATTERN,
   voiceToken,
 } from './twilio/token.js';
-import { HANGUP_TWIML, ownerTwiml, renterTwiml, sayAndHangupTwiml } from './twilio/twiml.js';
+import { HANGUP_TWIML, ownerTwiml, RENTER_GREETING, renterTwiml, sayAndHangupTwiml } from './twilio/twiml.js';
 import { isValidTwilioRequest } from './twilio/verify.js';
 
 function publicUrl(cfg: Config, req: FastifyRequest, scheme: 'https' | 'wss' = 'https'): string {
@@ -49,6 +50,12 @@ function signedBody(cfg: Config, req: FastifyRequest): Record<string, string> | 
   const params = (req.body ?? {}) as Record<string, string>;
   return isValidTwilioRequest(cfg, publicUrl(cfg, req), params, signatureOf(req)) ? params : null;
 }
+
+const demoOwnerAnswer = z.object({
+  pair: z.string().regex(PAIR_PATTERN),
+  bookingId: z.string().min(1).max(64),
+  answer: z.enum(['yes', 'no']),
+});
 
 const OWNER_GONE_STATUSES = new Set(['no-answer', 'busy', 'failed', 'canceled', 'completed']);
 
@@ -88,6 +95,7 @@ function defaultCoordinator(cfg: Config, demoLinks: DemoLinkStore): Coordinator 
     backend: BackendClient.fromConfig(cfg),
     placeCall: ownerCallPlacer(cfg),
     placeRenterCall: renterCallbackPlacer(cfg),
+    endCall: callCanceller(cfg),
     onCancel: (ownerTarget, bookingId) => {
       const pair = pairFromOwnerTarget(ownerTarget);
       if (pair) demoLinks.cancel(pair, bookingId);
@@ -109,6 +117,10 @@ function defaultDeps(cfg: Config, coordinator: Coordinator, demoLinks: DemoLinkS
     coordinator,
     targetFor: (session) => session.facts.ownerTarget ?? cfg.OWNER_TARGET_FOR_PHONE_CALLERS,
     onPaymentLink: (notice) => recordDemoPaymentLink(demoLinks, notice),
+    onOwnerText: ({ ownerTarget, ...text }) => {
+      const pair = pairFromOwnerTarget(ownerTarget);
+      if (pair) demoLinks.recordOwnerText(pair, text);
+    },
     onDemoEvent: (notice) => recordDemoEvent(demoLinks, notice),
     onCallerKnown: (notice) => {
       const pair = pairFromOwnerTarget(notice.ownerTarget);
@@ -266,9 +278,27 @@ export async function buildServer(
     }
     return reply.header('cache-control', 'no-store').send({
       paymentLink: demoLinks.get(pair) ?? null,
+      ownerText: demoLinks.ownerText(pair) ?? null,
       cancelledBookings: demoLinks.cancelledBookings(pair),
       events: demoLinks.getEvents(pair),
     });
+  });
+
+  app.post('/demo/owner-answer', async (req, reply) => {
+    const parsed = demoOwnerAnswer.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'bad_request' });
+    const { pair, bookingId, answer } = parsed.data;
+    const text = demoLinks.ownerText(pair);
+    if (text?.bookingId !== bookingId) return reply.code(410).send({ status: 'closed' });
+    if (text.status !== 'open') return reply.code(410).send({ status: text.status });
+    const result = await coordinator.answerByText(bookingId, ownerTargetFor(pair), answer);
+    deps.logEvent({ event: 'demo_owner_answer', bookingId, outcome: answer, status: result });
+    if (result === 'busy') return reply.code(409).send({ error: 'busy' });
+    if (result === 'failed') return reply.code(502).send({ error: 'not_saved' });
+    demoLinks.settleOwnerText(pair, bookingId, result === 'recorded' ? answer : 'closed');
+    return result === 'recorded'
+      ? reply.send({ status: answer })
+      : reply.code(410).send({ status: demoLinks.ownerText(pair)?.status ?? 'closed' });
   });
 
   app.get('/token', async (req, reply) => {
@@ -302,6 +332,7 @@ export async function buildServer(
       return reply.type('text/xml').send(sayAndHangupTwiml(TOO_MANY_CALLS));
     }
     backendWaker.wake('call');
+    demoLinks.addEvent(pair, { step: 'assistant', detail: RENTER_GREETING });
     return reply.type('text/xml').send(renterTwiml(cfg, { ownerTarget: ownerTargetFor(pair) }));
   });
 
@@ -355,10 +386,12 @@ export async function buildServer(
     if (!signedBody(cfg, req)) return reply.code(403).send('Forbidden');
     const bookingId = (req.query as Record<string, string | undefined>).bookingId ?? '';
     const callback = coordinator.callbackFor(bookingId);
-    const twiml = callback?.kind
-      ? renterTwiml(cfg, { callerPhone: callback.target }, callbackGreeting(callback.kind, callback.car))
-      : sayAndHangupTwiml('Sorry, this call is no longer needed. Goodbye.');
-    return reply.type('text/xml').send(twiml);
+    if (!callback?.kind) return reply.type('text/xml').send(sayAndHangupTwiml('Sorry, this call is no longer needed. Goodbye.'));
+    const greeting = callbackGreeting(callback.kind, callback.car);
+    const pair = RENTER_CLIENT_PATTERN.exec(callback.target)?.[1];
+    if (pair) demoLinks.addEvent(pair, { step: 'assistant', detail: greeting });
+    const params = { callerPhone: callback.target, ...(pair ? { ownerTarget: ownerTargetFor(pair) } : {}) };
+    return reply.type('text/xml').send(renterTwiml(cfg, params, greeting));
   });
 
   await app.register((scope, _options, done) => {
@@ -377,6 +410,8 @@ export async function buildServer(
       }
       const parsed = linkAnswer.safeParse(json);
       if (!parsed.success) return reply.code(400).send({ code: 'bad_body' });
+      const pair = pairFromOwnerTarget(coordinator.ownerRequest(parsed.data.bookingId)?.ownerTarget);
+      if (pair) demoLinks.settleOwnerText(pair, parsed.data.bookingId, parsed.data.outcome);
       const status = await coordinator.onLinkAnswer(parsed.data.bookingId, parsed.data.outcome);
       deps.logEvent({ event: 'owner_link_answer', bookingId: parsed.data.bookingId, outcome: parsed.data.outcome, status });
       return reply.code(204).send();

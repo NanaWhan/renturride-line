@@ -33,7 +33,7 @@ export interface RunTurnOptions {
   fillerMs?: number;
   progressMs?: number;
   maxToolRounds?: number;
-  onQueuedPrompt?: (text: string) => void;
+  onSpoken?: (text: string) => void;
 }
 
 export const FILLER = 'One moment. ';
@@ -153,24 +153,38 @@ export async function runTurn(
 
   const isAborted = (): boolean => signal.aborted;
   let lastToken = '';
-  const speak = (token: string) => {
+  let line = '';
+  const endLine = () => {
+    const spoken = line.trim();
+    line = '';
+    if (spoken) options.onSpoken?.(spoken);
+  };
+  signal.addEventListener('abort', endLine, { once: true });
+  const speak = (token: string, readable = token) => {
+    line += readable;
     lastToken = token;
     sentAny = true;
     lastSpokeAt = Date.now();
     send({ type: 'text', token, last: false });
   };
-  const speakNext = (text: string) => {
-    speak(lastToken === '' || /\s$/.test(lastToken) || /^\s/.test(text) ? text : ` ${text}`);
+  const speakNext = (text: string, readable = text) => {
+    const gap = lastToken === '' || /\s$/.test(lastToken) || /^\s/.test(text) ? '' : ' ';
+    speak(gap + text, gap + readable);
+  };
+  const speakLine = (text: string) => {
+    endLine();
+    speakNext(text);
+    endLine();
   };
   const toolContext: ToolContext = {
     say: (text) => {
-      if (!signal.aborted) speakNext(text);
+      if (!signal.aborted) speakLine(text);
     },
     signal,
   };
   let answeredBy: ProviderName = provider.name;
   const filler = setTimeout(() => {
-    if (!sentAny && !signal.aborted) speak(FILLER);
+    if (!sentAny && !signal.aborted) speakLine(FILLER);
   }, options.fillerMs ?? 1500);
 
   const progressMs = options.progressMs ?? 2500;
@@ -181,7 +195,7 @@ export async function runTurn(
       if (roundHasText || signal.aborted) return;
       const sinceSpeech = lastSpokeAt === null ? progressMs : Date.now() - lastSpokeAt;
       if (sinceSpeech < progressMs) armProgress(progressMs - sinceSpeech);
-      else speakNext(STILL_WORKING);
+      else speakLine(STILL_WORKING);
     }, delay);
   };
 
@@ -199,8 +213,8 @@ export async function runTurn(
         const spoken = forSpeech(delta);
         if (spoken === '') return;
         clearTimeout(progress);
-        if (roundHasText) speak(spoken);
-        else speakNext(spoken);
+        if (roundHasText) speak(spoken, delta);
+        else speakNext(spoken, delta);
         roundHasText = true;
       };
       const takeReply = (delta: string) => {
@@ -288,6 +302,7 @@ export async function runTurn(
         break;
       }
       toolRounds++;
+      endLine();
       session.history.push({ role: 'assistant', toolCalls: calls });
       for (const call of calls) {
         const holdsTurn = tools[call.name]?.holdsTurn === true;
@@ -310,7 +325,6 @@ export async function runTurn(
       const queued = session.queuedPrompt;
       if (queued !== undefined) {
         session.queuedPrompt = undefined;
-        options.onQueuedPrompt?.(queued);
         session.history.push({ role: 'user', content: withSpelling(queued) });
       }
     }
@@ -326,6 +340,8 @@ export async function runTurn(
     }
     send({ type: 'text', token: '', last: true });
   } finally {
+    endLine();
+    signal.removeEventListener('abort', endLine);
     clearTimeout(filler);
     clearTimeout(progress);
     log({

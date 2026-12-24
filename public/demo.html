@@ -980,6 +980,73 @@
         color: var(--text);
       }
 
+      .lock-text {
+        width: 100%;
+        margin-top: 24px;
+        padding: 12px 14px 14px;
+        border-radius: 20px;
+        background: var(--paper);
+        color: var(--paper-text);
+        text-align: left;
+        font-size: 15px;
+        line-height: 20px;
+        animation: drop 320ms var(--ease);
+      }
+
+      .lock-text-from {
+        margin-bottom: 8px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 600;
+      }
+
+      .lock-text .app-icon {
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+      }
+
+      .lock-text .app-icon svg {
+        width: 16px;
+        height: 16px;
+      }
+
+      #owner-text-note:not(:empty) {
+        margin-top: 8px;
+        font-weight: 600;
+      }
+
+      .lock-text-actions {
+        margin-top: 12px;
+        display: grid;
+        grid-template-columns: 2fr 1fr;
+        gap: 8px;
+      }
+
+      .lock-text-actions button {
+        min-height: 44px;
+        border-radius: 12px;
+        background: #e6e2dd;
+        color: var(--paper-text);
+        font-size: 15px;
+        font-weight: 600;
+      }
+
+      .lock-text-actions button:hover {
+        background: #d9d4cd;
+      }
+
+      .lock-text-actions button:disabled {
+        opacity: 0.55;
+        cursor: default;
+      }
+
+      .lock-text-actions button:focus-visible {
+        outline: 3px solid var(--paper-text);
+        outline-offset: 2px;
+      }
+
       .keypad {
         margin: auto 0;
         display: grid;
@@ -1365,6 +1432,19 @@
                   </svg>
                   <p class="lock-date" id="lock-date"></p>
                   <p class="lock-time clock" aria-hidden="true"></p>
+                  <section class="lock-text" id="owner-text" aria-label="Text message from RentUrRide" hidden>
+                    <p class="lock-text-from">
+                      <span class="app-icon"
+                        ><svg aria-hidden="true"><use href="#i-message" /></svg></span
+                      >RentUrRide
+                    </p>
+                    <p id="owner-text-body" role="status"></p>
+                    <p id="owner-text-note" role="alert"></p>
+                    <div class="lock-text-actions" id="owner-text-actions">
+                      <button type="button" id="owner-text-yes">Yes, it's free</button>
+                      <button type="button" id="owner-text-no">No</button>
+                    </div>
+                  </section>
                   <p id="owner-idle" role="status">Connecting this phone</p>
                 </div>
 

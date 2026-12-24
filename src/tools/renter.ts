@@ -40,6 +40,15 @@ export interface RenterOwnerLink {
   coordinator: Pick<Coordinator, 'requestOwnerAnswer' | 'scheduleCallback' | 'cancel' | 'holdBackLink' | 'deliveryFor'>;
   targetFor(session: CallSession): string;
   onPaymentLink?(notice: PaymentLinkNotice): void;
+  onOwnerText?(notice: {
+    ownerTarget: string;
+    bookingId: string;
+    car: string;
+    start: string;
+    end: string;
+    area: string;
+    expiresAt: string;
+  }): void;
   onDemoEvent?(notice: DemoEventNotice): void;
   onCallerKnown?(notice: CallerKnownNotice): void;
 }
@@ -693,7 +702,7 @@ function confirmWithOwner(owner: RenterOwnerLink, backend: RenterBackend): ToolR
             state.ownerSilent.add(hold.bookingId);
             return OWNER_SILENT_CALLER_SPOKE;
           }
-          const linkExpiresAt = await textOwnerLink(backend, hold.bookingId);
+          const linkExpiresAt = await textOwnerLink(owner, backend, session, hold);
           if (linkExpiresAt !== undefined) {
             state.ownerLinkExpiresAt.set(hold.bookingId, linkExpiresAt);
             return OWNER_LINK_SENT;
@@ -722,10 +731,19 @@ const OWNER_LINK_SENT =
 const OWNER_NOT_TEXTED = 'Error: I could not text the owner, so a call back is not possible. Offer another car.';
 const CALLBACK_NEEDS_LINK = 'Error: a call back is only possible after the owner was texted a link.';
 
-async function textOwnerLink(backend: RenterBackend, bookingId: string): Promise<string | undefined> {
+async function textOwnerLink(
+  owner: RenterOwnerLink,
+  backend: RenterBackend,
+  session: CallSession,
+  hold: NonNullable<RenterState['hold']>,
+): Promise<string | undefined> {
   try {
-    const result = await backend.ownerLink(bookingId);
-    return result.ok ? result.value.linkExpiresAt : undefined;
+    const result = await backend.ownerLink(hold.bookingId);
+    if (!result.ok) return undefined;
+    const expiresAt = result.value.linkExpiresAt;
+    const { bookingId, car, start, end, area } = hold;
+    owner.onOwnerText?.({ ownerTarget: owner.targetFor(session), bookingId, car, start, end, area, expiresAt });
+    return expiresAt;
   } catch {
     return undefined;
   }
@@ -756,7 +774,7 @@ async function bookCallback(owner: RenterOwnerLink, backend: RenterBackend, sess
   if (alreadySent === undefined && !state.ownerSilent.has(hold.bookingId)) return CALLBACK_NEEDS_LINK;
   const target = callbackTarget(session);
   if (!target) return "Error: I can't call this caller back; their number is unknown.";
-  const linkExpiresAt = alreadySent ?? (await textOwnerLink(backend, hold.bookingId));
+  const linkExpiresAt = alreadySent ?? (await textOwnerLink(owner, backend, session, hold));
   if (linkExpiresAt === undefined) return OWNER_NOT_TEXTED;
   state.ownerLinkExpiresAt.set(hold.bookingId, linkExpiresAt);
   const scheduled = owner.coordinator.scheduleCallback(hold.bookingId, target, linkExpiresAt);

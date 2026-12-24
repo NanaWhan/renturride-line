@@ -164,7 +164,11 @@ export function handleRelaySocket(socket: RelaySocket, deps: RelayDeps): { sessi
     if (session.toolHoldingTurn) {
       const first = session.queuedPrompt === undefined;
       session.queuedPrompt = first ? userText : `${session.queuedPrompt} ${userText}`;
-      if (first && !(session.onQueuedPrompt && wantsOut(userText))) send({ type: 'text', token: HOLD_ON, last: true });
+      deps.onUserPrompt?.(session, userText);
+      if (first && !(session.onQueuedPrompt && wantsOut(userText))) {
+        send({ type: 'text', token: HOLD_ON, last: true });
+        deps.onAssistantReply?.(session, HOLD_ON);
+      }
       session.onQueuedPrompt?.(userText);
       return;
     }
@@ -175,7 +179,7 @@ export function handleRelaySocket(socket: RelaySocket, deps: RelayDeps): { sessi
     const running = runTurn(session, deps.provider, deps.toolsFor(session.role), send, {
       system: deps.systemFor(session.role),
       log: (log) => deps.logTurn(log),
-      onQueuedPrompt: (text) => deps.onUserPrompt?.(session, text),
+      onSpoken: (text) => deps.onAssistantReply?.(session, text),
     });
     const turn = session.turn;
     current.replyingTurn = turn;
@@ -186,8 +190,6 @@ export function handleRelaySocket(socket: RelaySocket, deps: RelayDeps): { sessi
         session.queuedPrompt = undefined;
       })
       .then(() => {
-        const spoken = session.currentReply?.message.content.trim();
-        if (spoken) deps.onAssistantReply?.(session, spoken);
         if (session.endRequested) scheduleEnd(current, deps.endDelayMs ?? END_DELAY_MS);
       })
       .catch((error: unknown) => {
@@ -287,6 +289,7 @@ export function handleRelaySocket(socket: RelaySocket, deps: RelayDeps): { sessi
       session.abort();
       deps.logEvent({ event: 'call_max_length', callSid: session.callSid });
       sendTo(created, { type: 'text', token: MAX_LENGTH_GOODBYE, last: true });
+      deps.onAssistantReply?.(session, MAX_LENGTH_GOODBYE);
       scheduleEnd(created, deps.endDelayMs ?? END_DELAY_MS);
     }, deps.maxCallMs ?? MAX_CALL_MS);
     created.silenceTimer = setInterval(() => checkSilence(created), SILENCE_CHECK_MS);

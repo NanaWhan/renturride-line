@@ -162,6 +162,112 @@
     renderRenter();
   }
 
+  var ownerText = null;
+  var DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  var OWNER_TEXT_ENDING = {
+    yes: 'You said yes. The assistant is telling the renter.',
+    no: 'You said no. The car will not be booked for these dates.',
+    closed: 'This request is no longer open.',
+  };
+
+  function shortDate(value) {
+    var date = new Date(value);
+    return (
+      [DAYS[date.getUTCDay()], date.getUTCDate(), MONTHS[date.getUTCMonth()]].join(' ') +
+      ' ' +
+      two(date.getUTCHours()) +
+      ':' +
+      two(date.getUTCMinutes())
+    );
+  }
+
+  function ownerTextWaits() {
+    return Boolean(ownerText) && ownerText.status === 'open';
+  }
+
+  function callEndedText() {
+    return ownerTextWaits()
+      ? "Call ended. Answer the text on the owner's phone to finish this booking."
+      : 'Call ended. The assistant can call you back here.';
+  }
+
+  function renderOwnerTab() {
+    var ringing = ownerUi.state === 'ringing';
+    $('tab-owner').classList.toggle('is-ringing', ringing || ownerTextWaits());
+    setText($('tab-owner'), ringing ? 'Owner: ringing' : ownerTextWaits() ? 'Owner: new text' : "Owner's phone");
+  }
+
+  function renderOwnerText(note) {
+    var open = ownerTextWaits();
+    $('owner-text').hidden = !ownerText;
+    if (ownerText) {
+      setText(
+        $('owner-text-body'),
+        open
+          ? 'Is your ' +
+              ownerText.car +
+              ' free, ' +
+              shortDate(ownerText.start) +
+              ' to ' +
+              shortDate(ownerText.end) +
+              ', pickup ' +
+              ownerText.area +
+              '?'
+          : OWNER_TEXT_ENDING[ownerText.status] || OWNER_TEXT_ENDING.closed,
+      );
+      setText($('owner-text-note'), note || '');
+      $('owner-text-actions').hidden = !open;
+      $('owner-text-yes').disabled = Boolean(ownerText.sending);
+      $('owner-text-no').disabled = Boolean(ownerText.sending);
+    }
+    renderOwnerTab();
+  }
+
+  function takeOwnerText(next) {
+    if (!next || typeof next.bookingId !== 'string') return;
+    var isNew = !ownerText || ownerText.bookingId !== next.bookingId;
+    if (!isNew && (ownerText.status !== 'open' || next.status === 'open')) return;
+    ownerText = next;
+    renderOwnerText();
+    showCallEnded();
+    if (isNew && ownerTextWaits() && renterUi.state === 'idle') showPhone('owner');
+  }
+
+  function showCallEnded() {
+    if (renterUi.state === 'idle' && renter.registered) $('renter-idle').textContent = callEndedText();
+  }
+
+  function answerOwnerText(answer) {
+    var asked = ownerText;
+    if (!ownerTextWaits() || asked.sending) return;
+    asked.sending = true;
+    renderOwnerText();
+    function finish(status) {
+      if (ownerText !== asked) return;
+      asked.sending = false;
+      if (status) asked.status = status;
+      renderOwnerText(status ? '' : 'Your answer did not save. Try again.');
+      if (!status) return;
+      showCallEnded();
+      showPhone('renter');
+    }
+    fetch('/demo/owner-answer', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ pair: pair, bookingId: asked.bookingId, answer: answer }),
+    })
+      .then(function (res) {
+        if (!res.ok && res.status !== 410) return finish(null);
+        return res.json().then(function (body) {
+          finish(body.status || 'closed');
+        });
+      })
+      .catch(function () {
+        finish(null);
+      });
+  }
+
   function setOwner(state, message, isError) {
     ownerUi.state = state;
     if (state === 'idle') {
@@ -175,8 +281,7 @@
     ownerUi.phone.dataset.state = state;
     ownerUi.phone.dataset.screen = SCREEN[state];
     $('owner-incoming').hidden = state !== 'ringing';
-    $('tab-owner').classList.toggle('is-ringing', state === 'ringing');
-    setText($('tab-owner'), state === 'ringing' ? 'Owner: ringing' : "Owner's phone");
+    renderOwnerTab();
     renderRenter();
   }
 
@@ -332,6 +437,7 @@
         });
         if (turn < feed.answered) return;
         feed.answered = turn;
+        takeOwnerText(body.ownerText);
         var link = body.paymentLink;
         (body.cancelledBookings || []).forEach(withdraw);
         if (link === null && feed.lastLink) withdraw(feed.latestId);
@@ -484,7 +590,7 @@
     device
       .register()
       .then(function () {
-        if (epoch === renter.epoch && !renter.call) renterIdle('Call ended. The assistant can call you back here.', false);
+        if (epoch === renter.epoch && !renter.call) renterIdle(callEndedText(), false);
       })
       .catch(function (error) {
         renter.registered = false;
@@ -494,7 +600,8 @@
 
   function renterEnded(call) {
     if (renter.call !== call) return;
-    renterIdle('Call ended', false);
+    renterIdle(ownerTextWaits() ? callEndedText() : 'Call ended', false);
+    if (ownerTextWaits()) showPhone('owner');
     renterListen();
   }
 
@@ -830,6 +937,12 @@
     runSample(0);
   }
 
+  $('owner-text-yes').addEventListener('click', function () {
+    answerOwnerText('yes');
+  });
+  $('owner-text-no').addEventListener('click', function () {
+    answerOwnerText('no');
+  });
   $('sample-toggle').addEventListener('click', function () {
     if (sample) stopSample();
     else startSample();

@@ -29,6 +29,7 @@ export interface CoordinatorDeps {
   backend: CoordinatorBackend;
   placeCall(target: string, bookingId: string): Promise<string>;
   placeRenterCall?(target: string, bookingId: string): Promise<string>;
+  endCall?(callSid: string): Promise<void>;
   onCancel?(ownerTarget: string, bookingId: string): void;
   onPaymentLink?(notice: { bookingId: string; ownerTarget: string; car: string; paymentLink: string; expiresAt: string }): void;
   log(entry: Record<string, unknown>): void;
@@ -54,6 +55,8 @@ interface Entry {
   noAnswerRecorded: boolean;
   final: boolean;
   cancelled: boolean;
+  answering: boolean;
+  ownerCallSid: string | undefined;
   linkHeldBack: boolean;
   callback: Callback | undefined;
   timer: ReturnType<typeof setTimeout> | undefined;
@@ -69,6 +72,7 @@ export interface Callback {
 }
 
 export type LinkAnswerStatus = 'called_back' | 'no_callback' | 'failed';
+export type TextAnswerStatus = 'recorded' | 'closed' | 'busy' | 'failed';
 
 export const DEFAULT_OWNER_TIMEOUT_MS = 60000;
 export const LINK_EXPIRY_GRACE_MS = 30_000;
@@ -108,6 +112,8 @@ export class Coordinator {
       noAnswerRecorded: false,
       final: false,
       cancelled: false,
+      answering: false,
+      ownerCallSid: undefined,
       linkHeldBack: false,
       callback: undefined,
       timer: undefined,
@@ -129,7 +135,11 @@ export class Coordinator {
       setTimeout(() => void this.resolve(request.bookingId, { outcome: 'yes' }), this.deps.simulatedYesMs ?? 8000);
     } else {
       this.deps.placeCall(request.ownerTarget, request.bookingId).then(
-        (callSid) => this.ownerCalls.set(callSid, request.bookingId),
+        (callSid) => {
+          this.ownerCalls.set(callSid, request.bookingId);
+          entry.ownerCallSid = callSid;
+          if (entry.cancelled) this.endOwnerCall(request.bookingId, callSid);
+        },
         (error: unknown) => {
           this.deps.log({
             event: 'owner_call_failed',
@@ -277,6 +287,28 @@ export class Coordinator {
     return 'no_callback';
   }
 
+  async answerByText(bookingId: string, ownerTarget: string, outcome: 'yes' | 'no'): Promise<TextAnswerStatus> {
+    const entry = this.entries.get(bookingId);
+    if (entry?.request.ownerTarget !== ownerTarget || entry.cancelled || entry.final) return 'closed';
+    if (entry.answering) return 'busy';
+    entry.answering = true;
+    try {
+      const recorded = await this.deps.backend.ownerAnswer(bookingId, { outcome, channel: 'sms_link' });
+      if (!recorded.ok) {
+        this.deps.log({ event: 'owner_answer_refused', bookingId, outcome, code: recorded.code });
+        return 'closed';
+      }
+      if (this.entries.get(bookingId)?.cancelled) return 'closed';
+      await this.onLinkAnswer(bookingId, outcome);
+      return entry.answered === outcome ? 'recorded' : 'closed';
+    } catch (error) {
+      this.deps.log({ event: 'owner_answer_failed', bookingId, outcome, message: errorText(error) });
+      return 'failed';
+    } finally {
+      entry.answering = false;
+    }
+  }
+
   deliveryFor(bookingId: string): LinkDelivery | undefined {
     return this.entries.get(bookingId)?.delivery;
   }
@@ -289,12 +321,20 @@ export class Coordinator {
   cancel(bookingId: string): void {
     const entry = this.entries.get(bookingId);
     if (!entry) return;
+    const ownerCallSid = entry.settled ? undefined : entry.ownerCallSid;
     entry.cancelled = true;
     this.deps.onCancel?.(entry.request.ownerTarget, bookingId);
     entry.final = true;
     entry.callback = undefined;
     this.clearExpiryTimer(entry);
     entry.settle({ outcome: 'hold_gone' });
+    if (ownerCallSid) this.endOwnerCall(bookingId, ownerCallSid);
+  }
+
+  private endOwnerCall(bookingId: string, callSid: string): void {
+    this.deps
+      .endCall?.(callSid)
+      .catch((error: unknown) => this.deps.log({ event: 'owner_call_not_ended', bookingId, message: errorText(error) }));
   }
 
   onRenterHangup(renterCallSid: string): void {

@@ -17,7 +17,7 @@ The demo cars are sample data and payments run in Paystack test mode. A good fir
 2. "The first one sounds good. My name is Kofi Mensah."
 3. "Yes, please hold it." Then stay on the line while the assistant checks with the owner.
 
-On the browser demo page you get two phones: the renter phone calls the line, and the owner phone rings in the same page so you can press 1 (free) or 2 (not free). Calls are recorded. The code also answers a normal phone number; there the owner is simulated and says yes after about 8 seconds.
+On the browser demo page you get two phones: the renter phone calls the line, and the owner phone rings in the same page so you can press 1 (free) or 2 (not free). If you let it ring out, the text sent to the owner also shows on the owner phone with yes and no buttons, and the assistant can call the renter phone back with the answer. Calls are recorded. The code also answers a normal phone number; there the owner is simulated and says yes after about 8 seconds.
 
 ## Who it's for and why
 

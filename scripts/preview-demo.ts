@@ -22,5 +22,18 @@ for (const path of ['/token', '/demo/status']) {
   });
 }
 
+app.post('/demo/owner-answer', async (req, reply) => {
+  const res = await fetch(new URL(req.url, upstream), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(req.body),
+    signal: AbortSignal.timeout(20_000),
+  });
+  return reply
+    .code(res.status)
+    .type('application/json')
+    .send(await res.text());
+});
+
 await app.listen({ port, host: '127.0.0.1' });
 console.log(`Demo page on http://localhost:${port}/demo, live calls through ${upstream}`);

@@ -6,6 +6,16 @@ export interface DemoPaymentLink {
   reference?: string;
 }
 
+export interface DemoOwnerText {
+  bookingId: string;
+  car: string;
+  start: string;
+  end: string;
+  area: string;
+  expiresAt: string;
+  status: 'open' | 'yes' | 'no' | 'closed';
+}
+
 export interface DemoEvent {
   step: string;
   detail: string;
@@ -21,7 +31,7 @@ export interface DemoCallerMemory {
 }
 
 const DEFAULT_TTL_MS = 2 * 60 * 60 * 1000;
-const MAX_EVENTS_PER_PAIR = 30;
+const MAX_EVENTS_PER_PAIR = 120;
 const MAX_CAPTION_LENGTH = 600;
 
 export function captionText(text: string): string {
@@ -32,6 +42,7 @@ export function captionText(text: string): string {
 export class DemoLinkStore {
   private readonly links = new Map<string, DemoPaymentLink>();
   private readonly cancelled = new Map<string, Set<string>>();
+  private readonly ownerTexts = new Map<string, DemoOwnerText>();
   private readonly events = new Map<string, DemoEvent[]>();
   private readonly callers = new Map<string, DemoCallerMemory>();
   private readonly calls = new Map<string, string>();
@@ -45,6 +56,7 @@ export class DemoLinkStore {
     const timer = setTimeout(() => {
       this.links.delete(pair);
       this.cancelled.delete(pair);
+      this.ownerTexts.delete(pair);
       this.events.delete(pair);
       this.callers.delete(pair);
       this.timers.delete(pair);
@@ -76,6 +88,24 @@ export class DemoLinkStore {
 
   get(pair: string): DemoPaymentLink | undefined {
     return this.links.get(pair);
+  }
+
+  recordOwnerText(pair: string, text: Omit<DemoOwnerText, 'status'>): void {
+    if (this.ownerTexts.get(pair)?.bookingId === text.bookingId) return;
+    this.ownerTexts.set(pair, { ...text, status: 'open' });
+    this.touch(pair);
+  }
+
+  settleOwnerText(pair: string, bookingId: string, status: 'yes' | 'no' | 'closed'): void {
+    const text = this.ownerTexts.get(pair);
+    if (text?.bookingId === bookingId && text.status === 'open') text.status = status;
+  }
+
+  ownerText(pair: string): DemoOwnerText | undefined {
+    const text = this.ownerTexts.get(pair);
+    if (!text) return undefined;
+    const over = this.cancelled.get(pair)?.has(text.bookingId) === true || Date.parse(text.expiresAt) <= Date.now();
+    return { ...text, status: text.status === 'open' && over ? 'closed' : text.status };
   }
 
   rememberCaller(pair: string, patch: DemoCallerMemory): void {
@@ -126,6 +156,7 @@ export class DemoLinkStore {
     this.timers.clear();
     this.links.clear();
     this.cancelled.clear();
+    this.ownerTexts.clear();
     this.events.clear();
     this.callers.clear();
     this.calls.clear();

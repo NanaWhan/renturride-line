@@ -12,6 +12,8 @@ class FakeElement {
   classList = { add: () => undefined, remove: () => undefined, toggle: () => undefined, contains: () => false };
   textContent = '';
   href = '';
+  hidden = false;
+  disabled = false;
   private readonly listeners: Record<string, (() => void)[]> = {};
   appendChild(child: FakeElement) {
     this.children.push(child);
@@ -51,8 +53,9 @@ function open(respond: (url: URL) => Reply) {
     return found;
   };
   const phones: string[] = [];
-  const listeners: Record<string, () => void> = {};
-  const call = { on: (name: string, listener: () => void) => (listeners[name] ??= listener), disconnect() {}, mute() {} };
+  const listeners: Record<string, (() => void)[]> = {};
+  const fire = (name: string) => listeners[name]?.forEach((listener) => listener());
+  const call = { on: (name: string, listener: () => void) => (listeners[name] ??= []).push(listener), disconnect() {}, mute() {} };
   class Device {
     constructor(private readonly token: string) {}
     on() {}
@@ -78,10 +81,12 @@ function open(respond: (url: URL) => Reply) {
     querySelectorAll: () => [],
     querySelector: () => null,
   };
-  const fetch = (path: string) => {
+  const posts: unknown[] = [];
+  const fetch = (path: string, init?: { method?: string; body?: string }) => {
+    if (init?.method === 'POST') posts.push(JSON.parse(init.body ?? 'null'));
     const { after, body, status = 200 } = respond(new URL(path, 'https://demo.test'));
     return new Promise((resolve) => {
-      setTimeout(() => resolve({ ok: status < 400, status, json: () => Promise.resolve(body) }), after);
+      setTimeout(() => resolve({ ok: status < 400, status, json: () => Promise.resolve(structuredClone(body)) }), after);
     });
   };
   const window = { matchMedia: () => ({ matches: true, addEventListener: () => undefined }), addEventListener: () => undefined };
@@ -100,7 +105,14 @@ function open(respond: (url: URL) => Reply) {
   };
   runInNewContext(SCRIPT, globals);
   const links = (el: FakeElement): string[] => [...(el.href ? [el.href] : []), ...el.children.flatMap(links)];
-  return { byId, phones, answer: () => listeners.accept?.(), links: () => links(byId('thread')) };
+  return {
+    byId,
+    phones,
+    posts,
+    hangUp: () => fire('disconnect'),
+    answer: () => fire('accept'),
+    links: () => links(byId('thread')),
+  };
 }
 
 function tokens(pairs: { pair: string; after: number; status?: number }[]) {
@@ -200,4 +212,68 @@ describe('the demo page', () => {
       expect(await pollWith([link(bad), link(first)])).toEqual([first]);
     },
   );
+
+  const asked = {
+    bookingId: 'b1',
+    car: 'Kia Rio 2018',
+    start: '2027-01-18T10:00:00Z',
+    end: '2027-01-20T10:00:00Z',
+    area: 'Tema',
+    expiresAt: '',
+    status: 'open',
+  };
+
+  async function ownerTexted(answerWith: Reply) {
+    const token = tokens([{ pair: 'A', after: 10 }]);
+    let ownerText: unknown = asked;
+    const page = open((url) => {
+      if (url.pathname === '/token') return token(url);
+      if (url.pathname === '/demo/owner-answer') return answerWith;
+      return { after: 5, body: { events: [], ownerText } };
+    });
+    page.byId('owner-text').hidden = true;
+    await tick(100);
+    page.byId('renter-call').click();
+    await tick(100);
+    page.answer();
+    await tick(1500);
+    return { ...page, set: (next: unknown) => (ownerText = next) };
+  }
+
+  it('showsTheOwnerTextAndSendsOneAnswer', async () => {
+    const page = await ownerTexted({ after: 300, body: { status: 'yes' } });
+    expect(page.byId('owner-text').hidden).toBe(false);
+    expect(page.byId('owner-text-body').textContent).toBe('Is your Kia Rio 2018 free, Mon 18 Jan 10:00 to Wed 20 Jan 10:00, pickup Tema?');
+    page.byId('owner-text-yes').click();
+    page.byId('owner-text-yes').click();
+    page.byId('owner-text-no').click();
+    expect(page.byId('owner-text-yes').disabled).toBe(true);
+    await tick(350);
+    expect(page.posts).toEqual([{ pair: 'A', bookingId: 'b1', answer: 'yes' }]);
+    expect(page.byId('owner-text-actions').hidden).toBe(true);
+    expect(page.byId('owner-text-body').textContent).toContain('You said yes');
+  });
+
+  it('letsTheOwnerTryAgainWhenTheAnswerDidNotSave', async () => {
+    const page = await ownerTexted({ after: 50, status: 502, body: { error: 'not_saved' } });
+    page.byId('owner-text-no').click();
+    await tick(2500);
+    expect(page.byId('owner-text-note').textContent).toContain('did not save');
+    expect(page.byId('owner-text-actions').hidden).toBe(false);
+    expect(page.byId('owner-text-no').disabled).toBe(false);
+  });
+
+  it('saysTheRequestIsClosedWhenItIsCancelled', async () => {
+    const page = await ownerTexted({ after: 5, body: {} });
+    page.set({ ...asked, status: 'closed' });
+    await tick(1500);
+    expect(page.byId('owner-text-actions').hidden).toBe(true);
+    expect(page.byId('owner-text-body').textContent).toContain('no longer open');
+  });
+
+  it('pointsTheCallerToTheOwnerTextAfterTheCallEnds', async () => {
+    const page = await ownerTexted({ after: 5, body: {} });
+    page.hangUp();
+    expect(page.byId('renter-idle').textContent).toContain("text on the owner's phone");
+  });
 });
