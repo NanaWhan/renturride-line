@@ -214,6 +214,7 @@ export function handleRelaySocket(socket: RelaySocket, deps: RelayDeps): { sessi
     };
     const owner = session.role === 'owner' ? deps.ownerSilence : undefined;
     if (step === 'ask') {
+      current.greeting = false;
       io.say(owner?.ask(session) ?? STILL_THERE);
       if (!owner) {
         rememberStillThere(session);
@@ -385,7 +386,7 @@ export function handleRelaySocket(socket: RelaySocket, deps: RelayDeps): { sessi
     }
     if (msg.type === 'prompt') {
       if (msg.last === false) return;
-      if (current.greeting && !session.playback.isQuiet()) {
+      if (current.greeting && !session.playback.isQuiet(0)) {
         deps.logEvent({ event: 'owner_spoke_over_greeting', callSid: session.callSid });
         current.silence.askSoon();
         return;

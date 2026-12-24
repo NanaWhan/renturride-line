@@ -645,6 +645,33 @@ describe('words after let me check', () => {
     expect(JSON.stringify(t.session.history)).not.toContain(note.trim());
   });
 
+  it('asksForARepeatWhenOnlyAWorkingNoteIsLeft', async () => {
+    const t = setup();
+    const note = "The caller hasn't given a pickup area.";
+    await runTurn(t.session, new ReplayProvider([[...parts(note), done]]), t.tools, t.send, t.opts);
+    expect(t.text()).toBe('Could you say that again?');
+    expect(JSON.stringify(t.session.history)).not.toContain(note);
+  });
+
+  it.each(["convert the caller's dates to ISO", 'run the search', 'convert 2026-12-25'])('dropsTheNoteAfterATool: %s', async (note) => {
+    const t = setup();
+    const reply = [...parts('I ', 'need to ', note, '. What time?'), done];
+    await runTurn(t.session, new ReplayProvider([toolTurn(), reply]), t.tools, t.send, t.opts);
+    expect(t.text().trim()).toBe('What time?');
+    expect(JSON.stringify(t.session.history)).not.toContain(note);
+  });
+
+  it.each([
+    ['confirm_with_owner', "They haven't given a date yet."],
+    ['nothing', "They haven't given me a date yet."],
+  ])('keepsTheOwnersSpokenAnswerAfter %s', async (name, sentence) => {
+    const t = setup();
+    const reply = sentence + ' Would you like another car?';
+    const first = [{ type: 'tool_calls' as const, calls: [{ id: 'c1', name, args: {} }] }, done];
+    await runTurn(t.session, new ReplayProvider([first, [...parts(reply), done]]), t.tools, t.send, t.opts);
+    expect(t.text()).toBe(reply);
+  });
+
   it('dropsItsOwnThinkingLaterInTheCallToo', async () => {
     const t = setup();
     const replies = [

@@ -343,6 +343,17 @@ describe('Coordinator', () => {
     expect(coordinator.scheduleCallback('nope', '+233244123456')).toBe('unknown');
   });
 
+  it.each(['yes', 'no'] as const)('keepsAnEarlyTextAnswerOf%sWithoutCallingBack', async (outcome) => {
+    const { coordinator, calls } = setup();
+    const waiting = coordinator.requestOwnerAnswer(request());
+    expect(await coordinator.onLinkAnswer('b1', outcome)).toBe('no_callback');
+    expect(await waiting).toEqual({ outcome });
+    await coordinator.onLinkAnswer('b1', 'yes');
+    expect(coordinator.scheduleCallback('b1', '+233244123456')).toBe(`answered_${outcome}`);
+    expect(calls.paymentLink).toEqual(outcome === 'yes' ? ['b1'] : []);
+    expect(calls.ownerAnswer).toEqual([]);
+  });
+
   it('scheduleCallbackAfterAYesIsAnsweredYes', async () => {
     const { coordinator } = setup();
     void coordinator.requestOwnerAnswer(request(), 60000);

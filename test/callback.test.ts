@@ -150,11 +150,12 @@ describe('POST /backend/owner-answer', () => {
     expect(body).not.toContain('ran out before the owner answered');
   });
 
-  it('noCallbackScheduledDoesNothing', async () => {
+  it('yesWithoutACallbackTextsOnceWithoutCalling', async () => {
     const { app, order } = await setup({ schedule: false });
     open = app;
     expect((await postAnswer(app, yes)).statusCode).toBe(204);
-    expect(order).toEqual([]);
+    expect((await postAnswer(app, yes)).statusCode).toBe(204);
+    expect(order).toEqual(['link:b1']);
     expect((await callbackTwiml(app, 'b1')).body).toContain('<Hangup/>');
   });
 

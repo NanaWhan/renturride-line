@@ -83,11 +83,14 @@ const WORKING_NOTE = new RegExp(
   [
     String.raw`\bISO\b|\d{2}:\d{2}Z|\bthe (?:caller|user)\b`,
     String.raw`\b(?:the|my) (?:rules?|instructions?) (?:says?|tells?)\b|\bper (?:the|my) (?:rules?|instructions?)\b|\bthe search needs\b`,
-    String.raw`\bthey(?:['’]ve| have| haven['’]t| have not| didn['’]t| did not)? (?:given|gave|give|specified|provided|mentioned)\b`,
+    String.raw`^\s*I need to\b.*(?:\bsearch(?:_cars)?\b|\d{4}-\d\d-\d\d)`,
   ].join('|'),
   'i',
 );
+const THEY_NOTE =
+  /\bthey(?:['’]ve| have| haven['’]t| have not| didn['’]t| did not)? (?:given|gave|give|specified|provided|mentioned)\b(?! me\b)/i;
 const NOTE_OPENINGS = [
+  'i need to',
   'per the',
   'per my',
   'actually',
@@ -215,11 +218,13 @@ export async function runTurn(
         }
       };
       const toolHasRun = session.history.some((m) => m.role === 'tool');
+      const previous = session.history.at(-1);
+      const afterOwner = previous?.role === 'tool' && previous.name === 'confirm_with_owner';
       const numbers = new SpokenNumbers();
       let unfinished = '';
-      let notes = '';
+      let droppedNotes = 0;
       const takeSentence = (sentence: string) => {
-        if (WORKING_NOTE.test(sentence)) notes += sentence;
+        if (WORKING_NOTE.test(sentence) || (!afterOwner && THEY_NOTE.test(sentence))) droppedNotes++;
         else if (MAYBE_WORKING_NOTE.test(sentence)) held = (held ?? '') + sentence;
         else takeReply(sentence);
       };
@@ -276,7 +281,7 @@ export async function runTurn(
       takeWords(numbers.flush());
       if (unfinished !== '') takeSentence(unfinished);
       if (!calls && held) sayReply(held);
-      if (!calls && notes !== '' && assistant.content === '') sayReply(notes);
+      if (!calls && droppedNotes > 0 && assistant.content.trim() === '') sayReply('Could you say that again?');
       if (!calls) break;
       if (toolRounds >= maxToolRounds) {
         speakNext(TOO_MANY_TOOLS);

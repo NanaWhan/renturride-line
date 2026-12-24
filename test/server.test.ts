@@ -50,6 +50,7 @@ describe('server', async () => {
     expect(waiting.json()).toEqual({ ready: false });
 
     demoLinks.record('a1b2c3d4', {
+      bookingId: 'b1',
       car: 'Honda Civic 2021',
       paymentLink: 'https://checkout.paystack.com/demo-abc',
       expiresAt: '2026-12-13T15:00:00Z',
@@ -72,6 +73,21 @@ describe('server', async () => {
     expect(body.paymentLink.car).toBe('Honda Civic 2021');
     expect(body.events).toHaveLength(1);
     expect(body.events[0]).toMatchObject({ step: 'search', ms: 142 });
+  });
+
+  it('withdrawsOnlyTheCancelledBookingAndIgnoresALateLink', async () => {
+    const pair = 'abcde123';
+    const link = { bookingId: 'b1', car: 'Corolla', paymentLink: 'https://checkout.paystack.com/a', expiresAt: '' };
+    demoLinks.record(pair, link);
+    demoLinks.cancel(pair, 'b1');
+    demoLinks.record(pair, link);
+    const status = await app.inject({ method: 'GET', url: '/demo/status?pair=' + pair });
+    expect(status.json()).toMatchObject({ paymentLink: null, cancelledBookings: ['b1'] });
+    const newer = { ...link, bookingId: 'b2', paymentLink: 'https://checkout.paystack.com/b' };
+    demoLinks.record(pair, newer);
+    demoLinks.cancel(pair, 'b1');
+    demoLinks.record(pair, link);
+    expect(demoLinks.get(pair)).toEqual(newer);
   });
 
   it('includes Accra demo areas, barge-in cue, telemetry and payment link panel on /demo', async () => {

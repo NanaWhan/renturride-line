@@ -24,7 +24,9 @@ class FakeElement {
     for (const listener of this.listeners.click ?? []) listener();
   }
   setAttribute() {}
-  removeAttribute() {}
+  removeAttribute(name: string) {
+    if (name === 'href') this.href = '';
+  }
   focus() {}
   remove() {}
   querySelectorAll() {
@@ -158,6 +160,32 @@ describe('the demo page', () => {
   const link = (paymentLink: string, after = 5): Reply => ({ after, body: { events: [], paymentLink: { car: 'Corolla', paymentLink } } });
   const first = 'https://checkout.paystack.com/first';
   const second = 'https://checkout.paystack.com/second';
+
+  it('disablesThePayButtonWhenTheBookingIsCancelled', async () => {
+    const token = tokens([{ pair: 'A', after: 10 }]);
+    const replies = [link(first), { after: 5, body: { paymentLink: null } }];
+    const page = open((url) => (url.pathname === '/token' ? token(url) : (replies.shift() ?? { after: 5, body: {} })));
+    await tick(100);
+    page.byId('renter-call').click();
+    await tick(100);
+    page.answer();
+    await tick(100);
+    expect(page.links()).toEqual([first]);
+    await tick(8000);
+    expect(page.links()).toEqual([]);
+    expect(page.byId('thread').children.at(-1)?.children.at(-1)?.textContent).toContain('booking was cancelled');
+  });
+
+  it('withdrawsAnOlderButtonWithoutDisablingTheNewOne', async () => {
+    const newer = { bookingId: 'b2', car: 'Fit', paymentLink: second };
+    expect(
+      await pollWith([
+        { after: 5, body: { paymentLink: { bookingId: 'b1', car: 'Corolla', paymentLink: first } } },
+        { after: 5, body: { paymentLink: newer } },
+        { after: 5, body: { paymentLink: newer, cancelledBookings: ['b1'] } },
+      ]),
+    ).toEqual([second]);
+  });
 
   it('neverShowsAnOldLinkAsTheNewestOne', async () => {
     expect(await pollWith([link(first), link(first, 3500), link(second), link(second), link(second), link(second)])).toEqual([

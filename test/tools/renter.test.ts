@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { OwnerRequest, ScheduleCallbackResult, WaitResult } from '../../src/coordinator.js';
 import type { DemoEventNotice, RenterBackend, RenterOwnerLink } from '../../src/tools/renter.js';
-import { LET_ME_CHECK, markOwnerYes, renterTools } from '../../src/tools/renter.js';
+import { currentHold, LET_ME_CHECK, markOwnerYes, renterTools } from '../../src/tools/renter.js';
 import { CallSession } from '../../src/agent/session.js';
 
 const corolla = {
@@ -475,6 +475,7 @@ function fakeOwner(result: WaitResult | (() => Promise<WaitResult>), scheduled: 
           return scheduled;
         },
         cancel: (bookingId: string) => void cancelled.push(bookingId),
+        deliveryFor: () => (scheduled === 'answered_yes' ? { status: 'sent' as const } : undefined),
         holdBackLink: () => undefined,
         requestOwnerAnswer: (req: OwnerRequest, timeoutMs?: number) => {
           requests.push({ req, timeoutMs });
@@ -542,6 +543,92 @@ describe('cars already taken on this call are not offered again', () => {
     const { tools, s } = await heldCorolla();
     await tools.search_cars!.run({ ...searchArgs, start: '2026-12-20T10:00:00Z', end: '2026-12-21T10:00:00Z' }, s);
     expect(s.facts.onlyCarsLeftToOffer).toBeUndefined();
+  });
+});
+
+describe('saving and replacing a hold', () => {
+  const first = { option: 1, customerName: 'Ama', pickupArea: 'Osu' };
+  const second = { ...first, option: 2 };
+  const saved = (bookingId: string) => ({
+    ok: true as const,
+    value: { bookingId, holdExpiresAt: '', totalAmount: 900, totalToPay: 1102.5 },
+  });
+
+  it('waitsForTheSaveBeforeCancellingEvenIfTheTurnWasInterrupted', async () => {
+    const save = Promise.withResolvers<ReturnType<typeof saved>>();
+    const { backend, calls } = fakeBackend({ createHold: () => save.promise });
+    const { tools, s } = await searched(backend);
+    const c = ctx();
+    const hold = tools.create_hold!.run(first, s, c.ctx);
+    c.controller.abort();
+    const cancel = tools.cancel_hold!.run({}, s);
+    expect(calls.map((call) => call.method)).not.toContain('cancelHold');
+    save.resolve(saved('b1'));
+    await hold;
+    expect(await cancel).toMatch(/^Cancelled/);
+    expect(calls.filter((call) => call.method === 'cancelHold')).toEqual([{ method: 'cancelHold', args: ['b1'] }]);
+    expect(currentHold(s)).toBeUndefined();
+  });
+
+  it('releasesAnAbortedSaveWithoutAnnouncingAHold', async () => {
+    const { backend, calls } = fakeBackend();
+    const { tools, s } = await searched(backend);
+    const c = ctx();
+    const hold = tools.create_hold!.run(first, s, c.ctx);
+    c.controller.abort();
+    await hold;
+    expect(calls.at(-1)).toEqual({ method: 'cancelHold', args: ['b1'] });
+    expect(currentHold(s)).toBeUndefined();
+    expect(s.facts.heldCar).toBeUndefined();
+  });
+
+  it('releasesAnOlderSaveThatFinishesLastWithoutReplacingTheNewCar', async () => {
+    const save = Promise.withResolvers<ReturnType<typeof saved>>();
+    const { backend, calls } = fakeBackend({
+      createHold: async ({ vehicleId }) => (vehicleId === fit.vehicleId ? saved('b2') : save.promise),
+    });
+    const { tools, s } = await searched(backend);
+    const older = tools.create_hold!.run(first, s);
+    await tools.create_hold!.run(second, s);
+    save.resolve(saved('b1'));
+    await older;
+    expect(currentHold(s)?.bookingId).toBe('b2');
+    expect(s.facts.heldCar).toBe(fit.name);
+    expect(calls.at(-1)).toEqual({ method: 'cancelHold', args: ['b1'] });
+  });
+
+  it('keepsTheOriginalOnARepeatOrFailedReplacementAndAfterSendingTheLink', async () => {
+    const { backend, calls } = fakeBackend();
+    const f = fakeOwner({ outcome: 'yes' });
+    const { tools, s } = await held(f.owner, backend);
+    await tools.create_hold!.run(first, s);
+    const create = vi.spyOn(backend, 'createHold').mockResolvedValueOnce({ ok: false, code: 'unavailable' });
+    await tools.create_hold!.run(second, s);
+    expect(currentHold(s)?.bookingId).toBe('b1');
+    await tools.confirm_with_owner!.run({}, s);
+    await tools.send_payment_link!.run({}, s);
+    create.mockResolvedValueOnce(saved('b2'));
+    await tools.create_hold!.run(second, s);
+    expect(currentHold(s)?.bookingId).toBe('b2');
+    expect(f.cancelled).toEqual([]);
+    expect(calls.map((call) => call.method)).not.toContain('cancelHold');
+  });
+
+  it('sharesOverlappingCancelsAndLeavesANewerHoldAlone', async () => {
+    const release = Promise.withResolvers<{ ok: true; value: { holdStatus: 'cancelled' } }>();
+    const { backend } = fakeBackend({ createHold: async ({ vehicleId }) => saved(vehicleId === fit.vehicleId ? 'b2' : 'b1') });
+    const cancel = vi.spyOn(backend, 'cancelHold').mockReturnValueOnce(release.promise);
+    const { tools, s } = await searched(backend);
+    await tools.create_hold!.run(first, s);
+    const one = tools.cancel_hold!.run({}, s);
+    const two = tools.cancel_hold!.run({}, s);
+    await tools.create_hold!.run(second, s);
+    release.resolve({ ok: true, value: { holdStatus: 'cancelled' } });
+    expect(await one).toBe(await two);
+    expect(currentHold(s)?.bookingId).toBe('b2');
+    expect(s.facts.heldCar).toBe(fit.name);
+    await tools.cancel_hold!.run({}, s);
+    expect(cancel.mock.calls).toEqual([['b1'], ['b2']]);
   });
 });
 

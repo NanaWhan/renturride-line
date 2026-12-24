@@ -59,12 +59,12 @@ export class Playback {
     });
   }
 
-  isQuiet(): boolean {
+  isQuiet(settleMs = SETTLE_MS): boolean {
     if (this.lastSentAt === 0) return true;
     const now = Date.now();
     if (this.speaking) return now >= this.endsAt + LONGEST_OVERRUN_MS;
     const stopSeen = this.stoppedAt > this.lastSentAt;
-    if (stopSeen && now < this.stoppedAt + SETTLE_MS) return false;
+    if (stopSeen && now < this.stoppedAt + settleMs) return false;
     if (now >= this.endsAt + ESTIMATE_MARGIN_MS) return true;
     return stopSeen && now >= this.startedAt + (this.endsAt - this.startedAt) * EARLIEST_SHARE;
   }

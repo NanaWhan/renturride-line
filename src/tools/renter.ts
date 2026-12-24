@@ -13,6 +13,7 @@ export type RenterBackend = Pick<
 >;
 
 export interface PaymentLinkNotice {
+  bookingId: string;
   ownerTarget: string | undefined;
   car: string;
   paymentLink: string;
@@ -36,7 +37,7 @@ export interface DemoEventNotice {
 }
 
 export interface RenterOwnerLink {
-  coordinator: Pick<Coordinator, 'requestOwnerAnswer' | 'scheduleCallback' | 'cancel' | 'holdBackLink'>;
+  coordinator: Pick<Coordinator, 'requestOwnerAnswer' | 'scheduleCallback' | 'cancel' | 'holdBackLink' | 'deliveryFor'>;
   targetFor(session: CallSession): string;
   onPaymentLink?(notice: PaymentLinkNotice): void;
   onDemoEvent?(notice: DemoEventNotice): void;
@@ -50,6 +51,9 @@ const PROGRESS_EVERY_MS = 10000;
 interface RenterState {
   lastSearch?: { start: string; end: string; options: CarOption[]; taken: Set<string> };
   hold?: { bookingId: string; vehicleId: string; car: string; start: string; end: string; area: string };
+  pendingHold?: { save: ReturnType<RenterBackend['createHold']>; cancel?: boolean };
+  cancelling?: { bookingId: string; request: Promise<string> };
+  sending?: string;
   heldHere: Set<string>;
   ownerYes: Set<string>;
   ownerLinkExpiresAt: Map<string, string>;
@@ -262,7 +266,7 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
           required: ['option', 'customerName', 'pickupArea'],
         },
       },
-      run: async (args, session) => {
+      run: async (args, session, ctx) => {
         const parsed = holdArgs.safeParse(args);
         if (!parsed.success) return 'Error: create_hold needs option, customerName and pickupArea.';
         const state = stateOf(session);
@@ -313,7 +317,7 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
         }
         delete state.unconfirmedPhone;
 
-        const result = await backend.createHold({
+        const save = backend.createHold({
           vehicleId: car.vehicleId,
           start: search.start,
           end: search.end,
@@ -322,6 +326,18 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
           pickupArea: parsed.data.pickupArea,
           idempotencyKey: `${session.callSid}:${car.vehicleId}:${search.start}:${search.end}`,
         });
+        const pending: NonNullable<RenterState['pendingHold']> = { save };
+        state.pendingHold = pending;
+        let result;
+        let superseded;
+        try {
+          result = await save;
+        } finally {
+          const latest = stateOf(session).pendingHold;
+          superseded = latest !== pending;
+          if (!superseded) delete state.pendingHold;
+          else if (latest) await latest.save.catch(() => undefined);
+        }
         if (!result.ok) {
           if (result.code === 'unavailable') {
             markTaken(session, car.vehicleId);
@@ -329,8 +345,15 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
           }
           return `Error: ${result.message ?? `the hold failed (${result.code}).`}`;
         }
+        const previous = state.hold;
+        const { bookingId } = result.value;
+        if (superseded || (ctx?.signal.aborted && !pending.cancel)) {
+          if (previous?.bookingId !== bookingId) retireHold(bookingId, state, backend, owner);
+          return 'Not used: the caller moved on before the hold finished.';
+        }
+        if (previous && previous.bookingId !== bookingId) retireHold(previous.bookingId, state, backend, owner);
         state.hold = {
-          bookingId: result.value.bookingId,
+          bookingId,
           vehicleId: car.vehicleId,
           car: car.name,
           start: search.start,
@@ -367,18 +390,34 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
         const state = stateOf(session);
         if (!state.hold) return 'Not sent: there is no car on hold yet.';
         if (!state.ownerYes.has(state.hold.bookingId)) return 'Not sent: the owner has not confirmed the car yet.';
-        const result = await backend.paymentLink(state.hold.bookingId);
+        const { bookingId, car } = state.hold;
+        const delivery = owner?.coordinator.deliveryFor(bookingId);
+        if (state.cancelling?.bookingId === bookingId) return 'Not sent: the hold is being cancelled.';
+        if (state.linkSent.has(bookingId) || delivery?.status === 'sent') return 'The payment link was already texted to the caller.';
+        if (state.sending === bookingId || delivery?.status === 'sending')
+          return 'The payment link is still being sent. Check again shortly.';
+        state.sending = bookingId;
+        if (delivery) delivery.status = 'sending';
+        let result;
+        try {
+          result = await backend.paymentLink(bookingId);
+          if (result.ok && delivery) delivery.status = 'sent';
+        } finally {
+          if (state.sending === bookingId) delete state.sending;
+          if (delivery?.status === 'sending') delete delivery.status;
+        }
         if (result.ok) {
-          state.linkSent.add(state.hold.bookingId);
+          state.linkSent.add(bookingId);
           let reference: string | undefined;
           const lookupPhone = toE164(session.facts.customerPhone ?? session.facts.callerPhone ?? '');
           if (lookupPhone) {
             const list = await backend.bookingsByPhone(lookupPhone).catch(() => null);
             if (list?.ok) {
-              const found = list.value.find((b) => b.bookingId === state.hold?.bookingId);
+              const found = list.value.find((b) => b.bookingId === bookingId);
               if (found?.displayId) reference = found.displayId;
             }
           }
+          if (currentHold(session)?.bookingId !== bookingId) return 'The hold has changed. Do not offer the old link.';
           if (reference) {
             session.facts.bookingReference = reference;
             owner?.onCallerKnown?.({
@@ -387,8 +426,9 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
             });
           }
           owner?.onPaymentLink?.({
+            bookingId,
             ownerTarget: session.facts.ownerTarget,
-            car: state.hold.car,
+            car,
             paymentLink: result.value.paymentLink,
             expiresAt: result.value.expiresAt,
             ...(reference ? { reference } : {}),
@@ -396,7 +436,7 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
           owner?.onDemoEvent?.({
             ownerTarget: session.facts.ownerTarget,
             step: 'payment_link',
-            detail: `Paystack test checkout link ready for ${state.hold.car}${reference ? ` (${reference})` : ''}`,
+            detail: `Paystack test checkout link ready for ${car}${reference ? ` (${reference})` : ''}`,
           });
           const sentTo = `Payment link sent by text message to the caller${lookupPhone ? `, to the number ending in ${spokenDigits(lookupPhone.slice(-3))}` : ''}.`;
           return reference
@@ -478,30 +518,97 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
   return tools;
 }
 
+const NOT_A_CLEAR_CANCEL =
+  /(?:n['’]t|\bdont|\bnot|\bnever)\b[^.!?]*\bcancel|\b(?:can|could|may|should|do|would|will) (?:i|we)\b[^.!?]*\bcancel|\b(?:if|how|what|when|later)\b/i;
+const CHANGES_THE_REQUEST =
+  /\b(?:change|different|instead|another|other|actually|wait|wrong|make it|(?:a )?days?|later|earlier|dates?|never ?mind|forget (?:it|that|about)|stop)\b/i;
+
+function clearCancel(text: string): boolean {
+  return /\bcancel\b/i.test(text) && !NOT_A_CLEAR_CANCEL.test(text);
+}
+
+function holdsBackLink(text: string): boolean {
+  return /\bcancel\b/i.test(text) ? clearCancel(text) : CHANGES_THE_REQUEST.test(text);
+}
+
+export function renterDropped(session: CallSession, coordinator: Coordinator, tools: ToolRegistry): void {
+  const state = stateOf(session);
+  const queued = session.queuedPrompt;
+  const cancels = !session.endRequested && clearCancel(queued ?? userReplies(session).at(-1) ?? '');
+  if (state.hold && (cancels || (queued !== undefined && holdsBackLink(queued)))) coordinator.holdBackLink(state.hold.bookingId);
+  if ((state.hold || state.pendingHold) && cancels) {
+    void tools.cancel_hold?.run({}, session).catch(() => undefined);
+  }
+  coordinator.onRenterHangup(session.callSid);
+}
+
+function retireHold(bookingId: string, state: RenterState, backend: RenterBackend, owner?: RenterOwnerLink): void {
+  if (
+    state.cancelling?.bookingId === bookingId ||
+    state.sending === bookingId ||
+    state.linkSent.has(bookingId) ||
+    owner?.coordinator.deliveryFor(bookingId)?.status
+  ) {
+    return;
+  }
+  owner?.coordinator.cancel(bookingId);
+  void backend.cancelHold(bookingId).catch(() => undefined);
+}
+
 async function cancelHold(backend: RenterBackend, owner: RenterOwnerLink | undefined, session: CallSession): Promise<string> {
   const state = stateOf(session);
+  const pending = state.pendingHold;
+  if (pending) {
+    const previous = state.hold?.bookingId;
+    if (previous) owner?.coordinator.holdBackLink(previous);
+    pending.cancel = true;
+    const saved = await pending.save.catch(() => null);
+    const target = saved?.ok ? saved.value.bookingId : previous;
+    if (state.hold && state.hold.bookingId !== target) return 'The hold has changed. Check with the caller.';
+  }
   const hold = state.hold;
   if (!hold) {
     return state.cancelledCar === undefined
       ? 'Nothing is held on this call. An unpaid hold ends by itself after thirty minutes, and this line cannot cancel a paid booking.'
       : `The hold on the ${state.cancelledCar} is already cancelled. Tell the caller.`;
   }
+  if (state.cancelling?.bookingId === hold.bookingId) return state.cancelling.request;
+  owner?.coordinator.holdBackLink(hold.bookingId);
+  const request = cancelSavedHold(backend, owner, session, hold);
+  state.cancelling = { bookingId: hold.bookingId, request };
+  try {
+    return await request;
+  } finally {
+    if (stateOf(session).cancelling?.request === request) delete state.cancelling;
+  }
+}
+
+async function cancelSavedHold(
+  backend: RenterBackend,
+  owner: RenterOwnerLink | undefined,
+  session: CallSession,
+  hold: NonNullable<RenterState['hold']>,
+): Promise<string> {
+  const state = stateOf(session);
   let result = await backend.cancelHold(hold.bookingId).catch(() => null);
   result ??= await backend.cancelHold(hold.bookingId).catch(() => null);
   if (result && !result.ok && result.code === 'already_paid') {
     return 'Not cancelled: that booking is already paid, and this line cannot cancel a paid booking. Tell the caller plainly.';
   }
   owner?.coordinator.cancel(hold.bookingId);
-  const leaveLink = state.linkSent.has(hold.bookingId) ? ' Tell them not to pay the link they were sent.' : '';
+  const sent = state.linkSent.has(hold.bookingId) || owner?.coordinator.deliveryFor(hold.bookingId)?.status === 'sent';
+  const leaveLink = sent ? ' Tell them not to pay the link they were sent.' : '';
   if (!result?.ok) {
     return `Not confirmed: a system problem stopped the cancellation being saved. Say the hold on the ${hold.car} ends by itself within thirty minutes and nothing is charged.${leaveLink}`;
   }
   owner?.onDemoEvent?.({ ownerTarget: session.facts.ownerTarget, step: 'cancelled', detail: `Cancelled the hold on ${hold.car}` });
-  state.cancelledCar = hold.car;
-  delete state.hold;
-  delete session.facts.heldCar;
-  if (state.linkSent.has(hold.bookingId)) delete session.facts.bookingReference;
-  putBackOnOffer(session, hold.vehicleId);
+  if (state.hold?.bookingId === hold.bookingId) {
+    state.cancelledCar = hold.car;
+    delete state.hold;
+    delete session.facts.heldCar;
+    if (sent) delete session.facts.bookingReference;
+    putBackOnOffer(session, hold.vehicleId);
+  }
   return `Cancelled the hold on the ${hold.car}. Nothing was charged.${leaveLink} Tell the caller it is cancelled, then ask if they need anything else.`;
 }
 
@@ -553,6 +660,7 @@ function confirmWithOwner(owner: RenterOwnerLink, backend: RenterBackend): ToolR
         const startedAt = Date.now();
         const askedToStop = new Promise<'stop'>((resolve) => {
           session.onQueuedPrompt = (text) => {
+            if (holdsBackLink(text)) owner.coordinator.holdBackLink(hold.bookingId);
             if (wantsOut(text)) resolve('stop');
           };
         });
@@ -565,11 +673,9 @@ function confirmWithOwner(owner: RenterOwnerLink, backend: RenterBackend): ToolR
           end: hold.end,
           area: hold.area,
         });
+        if (session.queuedPrompt !== undefined) session.onQueuedPrompt?.(session.queuedPrompt);
         const result = await Promise.race([answer, askedToStop]);
-        if (result === 'stop') {
-          owner.coordinator.holdBackLink(hold.bookingId);
-          return STOPPED_WAITING;
-        }
+        if (result === 'stop') return STOPPED_WAITING;
         owner.onDemoEvent?.({
           ownerTarget: session.facts.ownerTarget,
           step: `owner_${result.outcome}`,
@@ -656,6 +762,10 @@ async function bookCallback(owner: RenterOwnerLink, backend: RenterBackend, sess
   const scheduled = owner.coordinator.scheduleCallback(hold.bookingId, target, linkExpiresAt);
   if (scheduled === 'unknown') return 'Error: that request is no longer open. Offer another car.';
   if (scheduled === 'answered_yes') {
+    state.ownerYes.add(hold.bookingId);
+    if (!state.linkSent.has(hold.bookingId) && owner.coordinator.deliveryFor(hold.bookingId)?.status !== 'sent') {
+      return describeOwnerResult(hold.car, { outcome: 'yes' });
+    }
     return `The owner already confirmed the ${hold.car}, and the payment link was texted to the caller. Tell the caller.`;
   }
   if (scheduled === 'answered_no') return `The owner said the ${hold.car} is not free. Offer another option from the search.`;

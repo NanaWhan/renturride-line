@@ -235,6 +235,8 @@
       text('span', '', isSample ? 'Sample message, no real link' : link.reference ? 'Test mode, ref ' + link.reference : 'Test mode'),
     );
     if (!isSample) {
+      feed.buttons.set(link.bookingId, pay);
+      feed.latestId = link.bookingId;
       pay.href = link.paymentLink;
       pay.target = '_blank';
       pay.rel = 'noopener noreferrer';
@@ -276,7 +278,7 @@
     li.appendChild(text('span', 'detail', detail));
   }
 
-  var feed = { seen: {}, lastLink: null, asked: 0, answered: 0 };
+  var feed = { seen: {}, buttons: new Map(), lastLink: null, asked: 0, answered: 0 };
 
   function isPaystackLink(address) {
     try {
@@ -301,6 +303,18 @@
     }
   }
 
+  function withdraw(id) {
+    var button = feed.buttons.get(id);
+    if (!button) return;
+    button.removeAttribute('href');
+    button.textContent = 'This booking was cancelled.';
+    feed.buttons.delete(id);
+    if (id === feed.latestId) {
+      feed.lastLink = null;
+      $('sms-notice-text').textContent = button.textContent;
+    }
+  }
+
   function pollStatusOnce() {
     if (!pair || sample) return;
     var turn = ++feed.asked;
@@ -319,6 +333,8 @@
         if (turn < feed.answered) return;
         feed.answered = turn;
         var link = body.paymentLink;
+        (body.cancelledBookings || []).forEach(withdraw);
+        if (link === null && feed.lastLink) withdraw(feed.latestId);
         if (link && isPaystackLink(link.paymentLink) && link.paymentLink !== feed.lastLink) {
           feed.lastLink = link.paymentLink;
           addMessage(link, false);

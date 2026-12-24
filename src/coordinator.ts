@@ -29,7 +29,8 @@ export interface CoordinatorDeps {
   backend: CoordinatorBackend;
   placeCall(target: string, bookingId: string): Promise<string>;
   placeRenterCall?(target: string, bookingId: string): Promise<string>;
-  onPaymentLink?(notice: { ownerTarget: string; car: string; paymentLink: string; expiresAt: string }): void;
+  onCancel?(ownerTarget: string, bookingId: string): void;
+  onPaymentLink?(notice: { bookingId: string; ownerTarget: string; car: string; paymentLink: string; expiresAt: string }): void;
   log(entry: Record<string, unknown>): void;
   simulatedYesMs?: number;
   forgetAfterMs?: number;
@@ -37,7 +38,12 @@ export interface CoordinatorDeps {
   now?: () => number;
 }
 
+export interface LinkDelivery {
+  status?: 'sending' | 'sent';
+}
+
 interface Entry {
+  delivery: LinkDelivery;
   request: OwnerRequest;
   waiting: Promise<WaitResult>;
   settle(result: WaitResult): void;
@@ -86,6 +92,7 @@ export class Coordinator {
     let settleWaiting: (result: WaitResult) => void = () => undefined;
     const waiting = new Promise<WaitResult>((resolve) => (settleWaiting = resolve));
     const entry: Entry = {
+      delivery: {},
       request,
       waiting,
       settled: undefined,
@@ -197,16 +204,17 @@ export class Coordinator {
       return { status: 'moved_on' };
     }
 
+    if (this.entries.get(bookingId)?.cancelled) return { status: 'moved_on' };
     if (result.outcome !== 'no_answer') entry.answered = result.outcome;
     const renterWasWaiting = !entry.settled && !entry.renterGone;
     entry.settle(result);
-    if (result.outcome !== 'no_answer' && !renterWasWaiting) {
+    if (result.outcome !== 'no_answer' && !renterWasWaiting && !entry.linkHeldBack) {
       if (entry.callback) {
         if (!entry.callback.kind) {
           this.clearExpiryTimer(entry);
           await this.callBackRenter(bookingId, entry.callback, result.outcome);
         }
-      } else if (result.outcome === 'yes' && !entry.linkHeldBack) {
+      } else if (result.outcome === 'yes') {
         await this.sendLinkDirectly(bookingId);
       }
     }
@@ -218,6 +226,7 @@ export class Coordinator {
     if (!entry || entry.cancelled) return 'unknown';
     if (entry.final && entry.answered) return `answered_${entry.answered}`;
     if (!entry.callback) {
+      entry.linkHeldBack = false;
       entry.callback = { target, car: entry.request.car };
       this.startExpiryTimer(bookingId, entry, linkExpiresAt);
     }
@@ -258,12 +267,18 @@ export class Coordinator {
   async onLinkAnswer(bookingId: string, outcome: 'yes' | 'no'): Promise<LinkAnswerStatus> {
     const entry = this.entries.get(bookingId);
     const callback = entry?.callback;
-    if (!entry || !callback || callback.kind) return 'no_callback';
+    if (!entry || entry.cancelled || entry.final || callback?.kind) return 'no_callback';
     this.clearExpiryTimer(entry);
     entry.final = true;
     entry.answered = outcome;
     entry.settle({ outcome });
-    return this.callBackRenter(bookingId, callback, outcome);
+    if (callback && !entry.linkHeldBack) return this.callBackRenter(bookingId, callback, outcome);
+    if (outcome === 'yes') await this.sendLinkDirectly(bookingId);
+    return 'no_callback';
+  }
+
+  deliveryFor(bookingId: string): LinkDelivery | undefined {
+    return this.entries.get(bookingId)?.delivery;
   }
 
   holdBackLink(bookingId: string): void {
@@ -275,6 +290,7 @@ export class Coordinator {
     const entry = this.entries.get(bookingId);
     if (!entry) return;
     entry.cancelled = true;
+    this.deps.onCancel?.(entry.request.ownerTarget, bookingId);
     entry.final = true;
     entry.callback = undefined;
     this.clearExpiryTimer(entry);
@@ -283,7 +299,11 @@ export class Coordinator {
 
   onRenterHangup(renterCallSid: string): void {
     for (const entry of this.entries.values()) {
-      if (entry.request.renterCallSid === renterCallSid) entry.renterGone = true;
+      if (entry.request.renterCallSid !== renterCallSid || entry.renterGone) continue;
+      entry.renterGone = true;
+      if (entry.answered === 'yes' && !entry.cancelled && !entry.linkHeldBack && !entry.callback) {
+        void this.sendLinkDirectly(entry.request.bookingId);
+      }
     }
   }
 
@@ -299,12 +319,17 @@ export class Coordinator {
   private async callBackRenter(bookingId: string, callback: Callback, outcome: 'yes' | 'no' | 'expired'): Promise<LinkAnswerStatus> {
     callback.kind = outcome;
     let kind: CallbackKind = outcome;
-    if (outcome === 'yes') {
+    const entry = this.entries.get(bookingId);
+    if (outcome === 'yes' && entry && !entry.delivery.status) {
+      entry.delivery.status = 'sending';
       try {
         const link = await this.deps.backend.paymentLink(bookingId);
+        if (entry.cancelled) return 'no_callback';
         if (link.ok) {
+          entry.delivery.status = 'sent';
           this.deps.onPaymentLink?.({
-            ownerTarget: this.entries.get(bookingId)?.request.ownerTarget ?? '',
+            bookingId,
+            ownerTarget: entry.request.ownerTarget,
             car: callback.car,
             paymentLink: link.value.paymentLink,
             expiresAt: link.value.expiresAt,
@@ -316,8 +341,11 @@ export class Coordinator {
       } catch (error) {
         kind = 'link_failed';
         this.deps.log({ event: 'payment_link_failed', bookingId, message: errorText(error) });
+      } finally {
+        if (entry.delivery.status === 'sending') delete entry.delivery.status;
       }
     }
+    if (entry?.cancelled) return 'no_callback';
     callback.kind = kind;
 
     if (!this.deps.placeRenterCall) {
@@ -334,12 +362,16 @@ export class Coordinator {
   }
 
   private async sendLinkDirectly(bookingId: string): Promise<void> {
+    const entry = this.entries.get(bookingId);
+    if (!entry || entry.cancelled || entry.linkHeldBack || entry.delivery.status) return;
+    entry.delivery.status = 'sending';
     try {
       const link = await this.deps.backend.paymentLink(bookingId);
       if (link.ok) {
-        const entry = this.entries.get(bookingId);
-        if (entry) {
+        entry.delivery.status = 'sent';
+        if (this.ownerRequest(bookingId)) {
           this.deps.onPaymentLink?.({
+            bookingId,
             ownerTarget: entry.request.ownerTarget,
             car: entry.request.car,
             paymentLink: link.value.paymentLink,
@@ -352,6 +384,8 @@ export class Coordinator {
       );
     } catch (error) {
       this.deps.log({ event: 'payment_link_failed', bookingId, message: errorText(error) });
+    } finally {
+      if (entry.delivery.status === 'sending') delete entry.delivery.status;
     }
   }
 

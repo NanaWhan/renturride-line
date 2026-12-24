@@ -16,7 +16,7 @@ import { providerFor } from './llm/provider.js';
 import { logTurn } from './metrics.js';
 import { CallRegistry, handleRelaySocket, OWNER_FINISH_MS, type RelayDeps } from './relay.js';
 import { ownerGreeting, ownerKeyHandler, ownerSilence, ownerTools } from './tools/owner.js';
-import { renterTools } from './tools/renter.js';
+import { renterDropped, renterTools, type PaymentLinkNotice } from './tools/renter.js';
 import { ownerCallPlacer, renterCallbackPlacer } from './twilio/calls.js';
 import {
   demoConfigured,
@@ -56,13 +56,11 @@ function logEvent(entry: Record<string, unknown>): void {
   console.log(JSON.stringify(entry));
 }
 
-function recordDemoPaymentLink(
-  demoLinks: DemoLinkStore,
-  notice: { ownerTarget: string | undefined; car: string; paymentLink: string; expiresAt: string; reference?: string },
-): void {
+function recordDemoPaymentLink(demoLinks: DemoLinkStore, notice: PaymentLinkNotice): void {
   const pair = pairFromOwnerTarget(notice.ownerTarget);
   if (pair) {
     demoLinks.record(pair, {
+      bookingId: notice.bookingId,
       car: notice.car,
       paymentLink: notice.paymentLink,
       expiresAt: notice.expiresAt,
@@ -90,6 +88,10 @@ function defaultCoordinator(cfg: Config, demoLinks: DemoLinkStore): Coordinator 
     backend: BackendClient.fromConfig(cfg),
     placeCall: ownerCallPlacer(cfg),
     placeRenterCall: renterCallbackPlacer(cfg),
+    onCancel: (ownerTarget, bookingId) => {
+      const pair = pairFromOwnerTarget(ownerTarget);
+      if (pair) demoLinks.cancel(pair, bookingId);
+    },
     onPaymentLink: (notice) => {
       recordDemoPaymentLink(demoLinks, notice);
       recordDemoEvent(demoLinks, {
@@ -170,7 +172,7 @@ function defaultDeps(cfg: Config, coordinator: Coordinator, demoLinks: DemoLinkS
     },
     onDtmf: ownerKeyHandler(coordinator),
     ownerSilence: ownerSilence(coordinator),
-    onDrop: (session) => coordinator.onRenterHangup(session.callSid),
+    onDrop: (session) => renterDropped(session, coordinator, renter),
     onClose: (session) => {
       if (session.role === 'renter') {
         coordinator.onRenterHangup(session.callSid);
@@ -252,7 +254,9 @@ export async function buildServer(
       return reply.code(400).send({ error: 'bad_pair' });
     }
     const found = demoLinks.get(pair);
-    return reply.header('cache-control', 'no-store').send(found ? { ready: true, ...found } : { ready: false });
+    if (!found) return reply.header('cache-control', 'no-store').send({ ready: false });
+    const { bookingId: _bookingId, ...link } = found;
+    return reply.header('cache-control', 'no-store').send({ ready: true, ...link });
   });
 
   app.get('/demo/status', async (req, reply) => {
@@ -262,6 +266,7 @@ export async function buildServer(
     }
     return reply.header('cache-control', 'no-store').send({
       paymentLink: demoLinks.get(pair) ?? null,
+      cancelledBookings: demoLinks.cancelledBookings(pair),
       events: demoLinks.getEvents(pair),
     });
   });

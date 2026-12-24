@@ -5,7 +5,7 @@ import { FallbackProvider } from '../src/llm/fallback.js';
 import type { LlmProvider } from '../src/llm/types.js';
 import { CallRegistry, handleRelaySocket, LINE_DROPPED, STILL_THERE, type RelayDeps } from '../src/relay.js';
 import { OWNER_LINES, ownerKeyHandler, ownerSilence, ownerTools } from '../src/tools/owner.js';
-import { renterTools } from '../src/tools/renter.js';
+import { renterDropped, renterTools } from '../src/tools/renter.js';
 import { done, ReplayProvider, ScriptedProvider, SequenceProvider, type Step } from './llm/fakes.js';
 
 class FakeSocket extends EventEmitter {
@@ -50,8 +50,11 @@ function world() {
   const ownerTexts: string[] = [];
   const recorded: string[] = [];
   const backend = {
-    searchCars: async () => ({ ok: true as const, value: [car] }),
-    createHold: async () => ({ ok: true as const, value: { bookingId: 'b1', holdExpiresAt: '', totalAmount: 900, totalToPay: 1102.5 } }),
+    searchCars: async () => ({ ok: true as const, value: [car, { ...car, vehicleId: 'v2', name: 'Kia Rio 2020' }] }),
+    createHold: async ({ vehicleId }: { vehicleId: string }) => ({
+      ok: true as const,
+      value: { bookingId: vehicleId === 'v1' ? 'b1' : 'b2', holdExpiresAt: '', totalAmount: 900, totalToPay: 1102.5 },
+    }),
     paymentLink: async (id: string) => {
       links.push(id);
       return { ok: true as const, value: { paymentLink: 'https://pay.test/x', expiresAt: '' } };
@@ -83,7 +86,7 @@ function world() {
     logEvent: () => undefined,
     onDtmf: ownerKeyHandler(coordinator),
     ownerSilence: ownerSilence(coordinator),
-    onDrop: (session) => coordinator.onRenterHangup(session.callSid),
+    onDrop: (session) => renterDropped(session, coordinator, renter),
     onClose: (session) => coordinator.onRenterHangup(session.callSid),
   });
 
@@ -117,7 +120,7 @@ function world() {
     await tick(500);
     return saved;
   }
-  return { links, cancelled, ownerTexts, recorded, coordinator, registry, connect, waitingForOwner, ownerSays };
+  return { links, cancelled, ownerTexts, recorded, renter, backend, coordinator, registry, connect, waitingForOwner, ownerSays };
 }
 
 beforeEach(() => {
@@ -125,6 +128,72 @@ beforeEach(() => {
   vi.setSystemTime(new Date('2026-12-23T10:00:00Z'));
 });
 afterEach(() => vi.useRealTimers());
+
+describe('when the owner answers after the wait', () => {
+  it.each(['before', 'after'])('texts once when the owner taps yes %s the callback is booked', async (when) => {
+    const w = world();
+    const c = await w.waitingForOwner(calls('confirm_with_owner'), says('Call back?'), calls('schedule_callback'), says('Bye.'));
+    await tick(62_000);
+    expect(w.ownerTexts).toEqual(['b1']);
+    if (when === 'before') await w.coordinator.onLinkAnswer('b1', 'yes');
+    c.socket.receive(prompt('Call me back'));
+    await tick(3000);
+    if (when === 'before') expect(c.seen.at(-1)).toContain('payment link was texted');
+    await w.coordinator.onLinkAnswer('b1', 'yes');
+    expect(w.links).toEqual(['b1']);
+  });
+
+  it('asksForARetryWhenTheEarlyTextFailedAndLetsTheToolSendIt', async () => {
+    const w = world();
+    const c = await w.waitingForOwner(calls('confirm_with_owner'), says('Call back?'));
+    await tick(62_000);
+    vi.spyOn(w.backend, 'paymentLink').mockRejectedValueOnce(new Error('offline'));
+    await w.coordinator.onLinkAnswer('b1', 'yes');
+    const reply = await w.renter.schedule_callback!.run({}, c.session());
+    expect(reply).toContain('call send_payment_link');
+    expect(reply).not.toContain('was texted');
+    await w.renter.send_payment_link!.run({}, c.session());
+    expect(w.links).toEqual(['b1']);
+  });
+
+  it('neverClaimsAnUnfinishedTextWasSentOrSendsItAgain', async () => {
+    const w = world();
+    const c = await w.waitingForOwner(calls('confirm_with_owner'), says('Call back?'));
+    await tick(62_000);
+    const delayed = Promise.withResolvers<Awaited<ReturnType<typeof w.backend.paymentLink>>>();
+    const send = vi.spyOn(w.backend, 'paymentLink').mockReturnValueOnce(delayed.promise);
+    const answer = w.coordinator.onLinkAnswer('b1', 'yes');
+    expect(await w.renter.schedule_callback!.run({}, c.session())).toContain('call send_payment_link');
+    await w.renter.send_payment_link!.run({}, c.session());
+    delayed.resolve({ ok: true, value: { paymentLink: 'https://pay.test/x', expiresAt: '' } });
+    await answer;
+    expect(await w.renter.schedule_callback!.run({}, c.session())).toContain('was texted');
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('keepsTheFirstBookingWhenTheCoordinatorAlreadySentItsLink', async () => {
+    const w = world();
+    const c = await w.waitingForOwner(calls('confirm_with_owner'), says('Another car?'));
+    await tick(62_000);
+    await w.coordinator.onLinkAnswer('b1', 'yes');
+    await w.renter.create_hold!.run({ option: 2, customerName: 'Ama', pickupArea: 'Osu' }, c.session());
+    expect(w.links).toEqual(['b1']);
+    expect(w.cancelled).toEqual([]);
+  });
+
+  it.each([true, false])('suppressesTheOldOwnersYesAfterChangingCarsEvenIfReleaseFails: %s', async (fails) => {
+    const w = world();
+    const c = await w.waitingForOwner(calls('confirm_with_owner'), says('Another car?'));
+    await tick(62_000);
+    const cancel = vi.spyOn(w.backend, 'cancelHold');
+    if (fails) cancel.mockRejectedValueOnce(new Error('offline'));
+    const reply = await w.renter.create_hold!.run({ option: 2, customerName: 'Ama', pickupArea: 'Osu' }, c.session());
+    expect(reply).toMatch(/^Held the Kia Rio/);
+    expect(cancel.mock.calls).toEqual([['b1']]);
+    await w.ownerSays('yes');
+    expect(w.links).toEqual([]);
+  });
+});
 
 describe('words said while the owner is being called', () => {
   it('areReadBeforeThePaymentLinkIsSent', async () => {
@@ -203,6 +272,102 @@ describe('words said while the owner is being called', () => {
 });
 
 describe('when the renter connection drops while the owner is being called', () => {
+  it.each([
+    ['Cancel', true, false],
+    ['Cancel that', true, false],
+    ['Please cancel the booking.', true, false],
+    ['I want to cancel', true, false],
+    ['Can you cancel it?', true, false],
+    ['Can you cancel it please', true, false],
+    ['Can I cancel later?', false, true],
+    ["Don't cancel", false, true],
+    ['Do not cancel', false, true],
+    ['What if I cancel?', false, true],
+    ['Stop', false, false],
+    ['Never mind', false, false],
+    ['Hello?', false, true],
+    ['Make it a day later', false, false],
+  ])('handlesTheLastQueuedWordsOnDrop: %s', async (words, cancel, send) => {
+    const w = world();
+    const c = await w.waitingForOwner(calls('confirm_with_owner'), []);
+    c.socket.receive(prompt(words));
+    c.socket.emit('close');
+    await tick(12_000);
+    await w.ownerSays('yes');
+    expect(w.cancelled).toEqual(cancel ? ['b1'] : []);
+    expect(w.links).toEqual(send ? ['b1'] : []);
+  });
+
+  it('actsOnTheLastUserMessageWhenTheOwnerAlreadySaidYes', async () => {
+    const w = world();
+    const c = await w.waitingForOwner(calls('confirm_with_owner'), says('Confirmed.'));
+    await w.ownerSays('yes');
+    c.socket.receive(prompt('Cancel that'));
+    c.socket.emit('close');
+    await tick(12_000);
+    expect(w.cancelled).toEqual(['b1']);
+    expect(w.links).toEqual([]);
+  });
+
+  it('keepsTheLinkBackEvenIfDropCancellationFails', async () => {
+    const w = world();
+    vi.spyOn(w.backend, 'cancelHold').mockRejectedValue(new Error('offline'));
+    const c = await w.waitingForOwner(calls('confirm_with_owner'), []);
+    c.socket.receive(prompt('Cancel that'));
+    c.socket.emit('close');
+    await tick(12_000);
+    expect(w.backend.cancelHold).toHaveBeenCalledTimes(2);
+    await w.ownerSays('yes');
+    expect(w.links).toEqual([]);
+  });
+
+  it('remembersAChangeAfterTheQueuedWordsHaveBeenRead', async () => {
+    const w = world();
+    const c = await w.waitingForOwner(calls('confirm_with_owner'), says('Okay.'));
+    c.socket.receive(prompt('Make it a day later'));
+    await w.ownerSays('yes');
+    c.socket.emit('close');
+    await tick(12_000);
+    expect(w.links).toEqual([]);
+  });
+
+  it.each([true, false])('sendsOnceAfterYesWhetherTheRenterDropsOrStays: %s', async (drop) => {
+    const w = world();
+    const c = await w.waitingForOwner(
+      calls('confirm_with_owner'),
+      [{ type: 'wait', ms: 700 }, ...calls('send_payment_link')],
+      says('Sent.'),
+    );
+    await w.ownerSays('yes');
+    if (drop) c.socket.emit('close');
+    await tick(20_000);
+    expect(w.links).toEqual(['b1']);
+  });
+
+  it('retriesOnDropAfterTheToolFailedToSend', async () => {
+    const w = world();
+    const send = vi.spyOn(w.backend, 'paymentLink').mockRejectedValueOnce(new Error('offline'));
+    const c = await w.waitingForOwner(calls('confirm_with_owner'), calls('send_payment_link'), says('Trying again.'));
+    await w.ownerSays('yes');
+    expect(send).toHaveBeenCalledTimes(1);
+    c.socket.emit('close');
+    await tick(12_000);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(w.links).toEqual(['b1']);
+  });
+
+  it('doesNotSendAgainWhenTheToolIsAlreadySending', async () => {
+    const w = world();
+    const delayed = Promise.withResolvers<Awaited<ReturnType<typeof w.backend.paymentLink>>>();
+    const send = vi.spyOn(w.backend, 'paymentLink').mockReturnValueOnce(delayed.promise);
+    const c = await w.waitingForOwner(calls('confirm_with_owner'), calls('send_payment_link'), says('Sent.'));
+    await w.ownerSays('yes');
+    c.socket.emit('close');
+    delayed.resolve({ ok: true, value: { paymentLink: 'https://pay.test/x', expiresAt: '' } });
+    await tick(12_000);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it('stillSendsTheLinkOnceAfterTheOwnerSaysYes', async () => {
     const w = world();
     const c = await w.waitingForOwner(calls('confirm_with_owner'), calls('send_payment_link'), says('Sent.'));
@@ -344,5 +509,52 @@ describe('what the call logs', () => {
     c.socket.receive({ type: 'error', description: 'No route to 0200000001' });
     expect(events).toContainEqual({ event: 'relay_info', callSid: 'CA6', name: 'something', value: 'call +*********001' });
     expect(events).toContainEqual({ event: 'relay_error', description: 'No route to *******001' });
+  });
+});
+
+describe('what the caller said before hanging up', () => {
+  const dropsAfter = async (words: string) => {
+    const w = world();
+    const c = await w.waitingForOwner(calls('confirm_with_owner'), []);
+    c.socket.receive(prompt(words));
+    c.socket.emit('close');
+    await tick(12_000);
+    await w.ownerSays('yes');
+    await tick(1000);
+    return { cancelled: w.cancelled, links: w.links };
+  };
+
+  it.each(['Okay', 'Okay, thank you.', 'How long will it take?', 'Can I cancel later?', "Don't cancel it", 'What if I cancel?'])(
+    'stillGetsTheLinkAfter: %s',
+    async (words) => {
+      expect(await dropsAfter(words)).toEqual({ cancelled: [], links: ['b1'] });
+    },
+  );
+
+  it.each(['Cancel', "Cancel that. Don't say anything.", 'No, cancel the Corolla', "I'd like to cancel please", 'Can you cancel it?'])(
+    'releasesTheCarAfter: %s',
+    async (words) => {
+      expect(await dropsAfter(words)).toEqual({ cancelled: ['b1'], links: [] });
+    },
+  );
+
+  it.each(['Stop', 'Never mind', 'Make it a day later', 'I want a different car'])(
+    'sendsNothingButKeepsTheHoldAfter: %s',
+    async (words) => {
+      expect(await dropsAfter(words)).toEqual({ cancelled: [], links: [] });
+    },
+  );
+
+  it.each(['Never mind, just call me back', 'Cancel the wait and call me back'])('keepsABookedCallBackAfter: %s', async (words) => {
+    const w = world();
+    const c = await w.waitingForOwner(calls('confirm_with_owner'), says('No answer. Call back?'), calls('schedule_callback'), says('Bye.'));
+    await tick(62_000);
+    c.socket.receive(prompt(words));
+    await tick(200);
+    c.socket.emit('close');
+    await tick(12_000);
+    await w.coordinator.onLinkAnswer('b1', 'yes');
+    expect(w.cancelled).toEqual([]);
+    expect(w.links).toEqual(['b1']);
   });
 });

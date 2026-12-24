@@ -157,6 +157,35 @@ describe('silent calls', () => {
       expect(socket.lines()).toEqual([OWNER_LINES.stillThere]);
     });
 
+    it('ignoresAPauseTooEarlyInTheGreeting', async () => {
+      const { socket, session } = greeted();
+      await vi.advanceTimersByTimeAsync(2000);
+      socket.receive({ type: 'info', name: 'agentSpeaking', value: 'off' });
+      await vi.advanceTimersByTimeAsync(1000);
+      socket.receive({ type: 'prompt', voicePrompt: 'Hello?', last: true });
+      expect(session.history).toEqual([]);
+    });
+
+    it.each([0, 500, 2000])('acceptsAnAnswerWithin%sMsOfTheGreetingStopping', async (delay) => {
+      const { socket } = greeted();
+      await vi.advanceTimersByTimeAsync(10_000);
+      socket.receive({ type: 'info', name: 'agentSpeaking', value: 'off' });
+      await vi.advanceTimersByTimeAsync(delay);
+      socket.receive({ type: 'prompt', voicePrompt: "Yes, it's free", last: true });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(socket.lines()).toEqual(['Is it free?']);
+    });
+
+    it('acceptsAnAnswerToTheSilenceQuestionWhileItIsPlaying', async () => {
+      const { socket } = greeted();
+      await vi.advanceTimersByTimeAsync(12_000);
+      socket.receive({ type: 'info', name: 'agentSpeaking', value: 'off' });
+      await vi.advanceTimersByTimeAsync(OWNER_SILENCE.askMs);
+      socket.receive({ type: 'prompt', voicePrompt: 'Yes', last: true });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(socket.lines()).toEqual([OWNER_LINES.stillThere, 'Is it free?']);
+    });
+
     it('aSpokenAnswerAfterItIsTakenAsUsual', async () => {
       const { socket } = greeted();
       await vi.advanceTimersByTimeAsync(12_000);

@@ -1,4 +1,5 @@
 export interface DemoPaymentLink {
+  bookingId: string;
   car: string;
   paymentLink: string;
   expiresAt: string;
@@ -30,6 +31,7 @@ export function captionText(text: string): string {
 
 export class DemoLinkStore {
   private readonly links = new Map<string, DemoPaymentLink>();
+  private readonly cancelled = new Map<string, Set<string>>();
   private readonly events = new Map<string, DemoEvent[]>();
   private readonly callers = new Map<string, DemoCallerMemory>();
   private readonly calls = new Map<string, string>();
@@ -42,6 +44,7 @@ export class DemoLinkStore {
     if (existing) clearTimeout(existing);
     const timer = setTimeout(() => {
       this.links.delete(pair);
+      this.cancelled.delete(pair);
       this.events.delete(pair);
       this.callers.delete(pair);
       this.timers.delete(pair);
@@ -54,8 +57,21 @@ export class DemoLinkStore {
   }
 
   record(pair: string, link: DemoPaymentLink): void {
+    if (this.cancelled.get(pair)?.has(link.bookingId)) return;
     this.links.set(pair, link);
     this.touch(pair);
+  }
+
+  cancel(pair: string, bookingId: string): void {
+    const ids = this.cancelled.get(pair) ?? new Set<string>();
+    ids.add(bookingId);
+    this.cancelled.set(pair, ids);
+    if (this.links.get(pair)?.bookingId === bookingId) this.links.delete(pair);
+    this.touch(pair);
+  }
+
+  cancelledBookings(pair: string): string[] {
+    return [...(this.cancelled.get(pair) ?? [])];
   }
 
   get(pair: string): DemoPaymentLink | undefined {
@@ -109,6 +125,7 @@ export class DemoLinkStore {
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
     this.links.clear();
+    this.cancelled.clear();
     this.events.clear();
     this.callers.clear();
     this.calls.clear();
