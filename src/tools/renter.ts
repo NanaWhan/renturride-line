@@ -3,6 +3,7 @@ import type { ToolRegistry } from '../agent/runner.js';
 import { wantsOut, type CallSession } from '../agent/session.js';
 import type { BackendClient, CarOption } from '../backend/client.js';
 import type { Coordinator, WaitResult } from '../coordinator.js';
+import { numberWithCountry, spokenPhone } from '../country.js';
 import { linkWayFor, type LinkWay } from '../link-way.js';
 import { notAGhanaMobile, toE164 } from '../phone.js';
 import { phonesIn, digitsIn, spokenCedis, spokenDateTime, spokenDigits, spokenReference } from '../speech.js';
@@ -74,6 +75,7 @@ interface RenterState {
   cancelledCar?: string;
   missingPhoneAtUserTurns?: number;
   unconfirmedPhone?: { phone: string; userTurns: number };
+  phoneReadBack?: string;
 }
 
 const states = new WeakMap<CallSession, RenterState>();
@@ -555,6 +557,26 @@ function clearCancel(text: string): boolean {
 
 function holdsBackLink(text: string): boolean {
   return /\bcancel\b/i.test(text) ? clearCancel(text) : CHANGES_THE_REQUEST.test(text);
+}
+
+const NUMBER_AGREED =
+  'the caller just gave this number and accepted it, so do not read it back or ask about its country, call create_hold with it';
+
+export function renterDirectReply(session: CallSession): string | undefined {
+  if (session.role !== 'renter' || session.endRequested) return undefined;
+  const state = stateOf(session);
+  const phone = state.hold || state.pendingHold ? undefined : numberWithCountry(session.history);
+  if (phone !== undefined) {
+    state.phoneReadBack = phone;
+    delete session.facts.numberCallerAgreedTo;
+    return `Thanks. So that's ${spokenPhone(phone)}. Is that right?`;
+  }
+  if (!state.hold && state.phoneReadBack !== undefined && phoneAgreement(session.history).agreed === state.phoneReadBack) {
+    session.facts.numberCallerAgreedTo = `${state.phoneReadBack} (${NUMBER_AGREED})`;
+  } else {
+    delete session.facts.numberCallerAgreedTo;
+  }
+  return undefined;
 }
 
 export function renterDropped(session: CallSession, coordinator: Coordinator, tools: ToolRegistry): void {

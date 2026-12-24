@@ -71,6 +71,7 @@ export interface RelayDeps {
   onSetup?(session: CallSession): void;
   onUserPrompt?(session: CallSession, text: string): void;
   onAssistantReply?(session: CallSession, text: string): void;
+  directReply?(session: CallSession): string | undefined;
   onDtmf?(session: CallSession, digit: string, io: { say(text: string): void; end(): void }): boolean;
   onDrop?(session: CallSession): void;
   onClose?(session: CallSession): void;
@@ -176,6 +177,19 @@ export function handleRelaySocket(socket: RelaySocket, deps: RelayDeps): { sessi
     session.playback.cutShort();
     deps.onUserPrompt?.(session, userText);
     session.history.push({ role: 'user', content: withSpelling(userText) });
+    const direct = deps.directReply?.(session);
+    if (direct !== undefined) {
+      session.startTurn();
+      current.replyingTurn = undefined;
+      session.queuedPrompt = undefined;
+      const message = { role: 'assistant' as const, content: direct };
+      session.history.push(message);
+      session.currentReply = { turn: session.turn, message };
+      send({ type: 'text', token: direct, last: true });
+      deps.onAssistantReply?.(session, direct);
+      deps.logEvent({ event: 'direct_reply', callSid: session.callSid, turn: session.turn });
+      return;
+    }
     const running = runTurn(session, deps.provider, deps.toolsFor(session.role), send, {
       system: deps.systemFor(session.role),
       log: (log) => deps.logTurn(log),

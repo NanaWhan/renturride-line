@@ -17,7 +17,7 @@ import { providerFor } from './llm/provider.js';
 import { logTurn } from './metrics.js';
 import { CallRegistry, handleRelaySocket, OWNER_FINISH_MS, type RelayDeps } from './relay.js';
 import { ownerGreeting, ownerKeyHandler, ownerSilence, ownerTools } from './tools/owner.js';
-import { renterDropped, renterTools, type PaymentLinkNotice } from './tools/renter.js';
+import { renterDirectReply, renterDropped, renterTools, type PaymentLinkNotice } from './tools/renter.js';
 import { callCanceller, ownerCallPlacer, renterCallbackPlacer } from './twilio/calls.js';
 import {
   demoConfigured,
@@ -182,6 +182,7 @@ function defaultDeps(cfg: Config, coordinator: Coordinator, demoLinks: DemoLinkS
         demoLinks.addEvent(pair, { step: 'assistant', detail: captionText(text) });
       }
     },
+    directReply: renterDirectReply,
     onDtmf: ownerKeyHandler(coordinator),
     ownerSilence: ownerSilence(coordinator),
     onDrop: (session) => renterDropped(session, coordinator, renter),
