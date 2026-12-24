@@ -159,6 +159,32 @@ describe('the demo page', () => {
     expect(page.phones.sort()).toEqual(['calls renter-B', 'listens owner-B']);
   });
 
+  it('saysTheDailyLimitIsReachedAndPlacesNoCall', async () => {
+    const token = tokens([{ pair: 'A', after: 10 }]);
+    const page = open((url) =>
+      url.searchParams.get('placing') === '1' ? { after: 10, status: 429, body: { error: 'daily_limit' } } : token(url),
+    );
+    await tick(100);
+    page.byId('renter-call').click();
+    await tick(100);
+    expect(page.byId('renter-idle').textContent).toBe("Today's demo calls are used up. Watch the sample call, or try again tomorrow.");
+    expect(page.byId('renter-call').disabled).toBe(false);
+    expect(page.phones).toEqual(['listens owner-A']);
+  });
+
+  it('asksForRoomOnlyWhenACallIsPlaced', async () => {
+    const asked: string[] = [];
+    const token = tokens([{ pair: 'A', after: 300 }]);
+    const page = open((url) => {
+      if (url.pathname === '/token') asked.push(`${url.searchParams.get('role')} ${url.searchParams.get('placing')}`);
+      return token(url);
+    });
+    page.byId('renter-call').click();
+    await tick(2000);
+    expect(asked.sort()).toEqual(['owner null', 'renter 1', 'renter null']);
+    expect(page.phones.sort()).toEqual(['calls renter-A', 'listens owner-A']);
+  });
+
   async function pollWith(replies: Reply[]) {
     const token = tokens([{ pair: 'A', after: 10 }]);
     const page = open((url) => (url.pathname === '/token' ? token(url) : (replies.shift() ?? { after: 5, body: { events: [] } })));

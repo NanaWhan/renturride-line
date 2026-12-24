@@ -463,19 +463,19 @@
     statusPoll = setInterval(pollStatusOnce, POLL_MS);
   }
 
-  function fetchToken(role) {
-    if (pair) return requestToken(role);
+  function fetchToken(role, placing) {
+    if (pair) return requestToken(role, placing);
     if (pairing) {
       return pairing.then(
         function () {
-          return fetchToken(role);
+          return fetchToken(role, placing);
         },
         function () {
-          return fetchToken(role);
+          return fetchToken(role, placing);
         },
       );
     }
-    var first = requestToken(role);
+    var first = requestToken(role, placing);
     function done() {
       if (pairing === first) pairing = null;
     }
@@ -484,8 +484,8 @@
     return first;
   }
 
-  function requestToken(role) {
-    var url = '/token?role=' + role + (pair ? '&pair=' + pair : '');
+  function requestToken(role, placing) {
+    var url = '/token?role=' + role + (pair ? '&pair=' + pair : '') + (placing ? '&placing=1' : '');
     return fetch(url, { cache: 'no-store' }).then(function (res) {
       return res
         .json()
@@ -501,6 +501,9 @@
             var notConfigured = new Error('Live calls are off on this server. You can still watch the sample call.');
             notConfigured.code = 'demo_not_configured';
             throw notConfigured;
+          }
+          if (body.error === 'daily_limit') {
+            throw new Error("Today's demo calls are used up. Watch the sample call, or try again tomorrow.");
           }
           if (res.status === 429) throw new Error('Too many demo calls from your network. Try again in an hour.');
           throw new Error('Could not start the phone (' + (body.error || res.status) + '). Try again.');
@@ -638,7 +641,7 @@
     setRenter('calling', 'Calling', false);
     $('renter-hangup').focus({ preventScroll: true });
     var epoch = renter.epoch;
-    fetchToken('renter')
+    fetchToken('renter', true)
       .then(function (token) {
         if (epoch !== renter.epoch) return null;
         if (renter.device) renter.device.destroy();

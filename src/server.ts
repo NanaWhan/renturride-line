@@ -12,9 +12,10 @@ import type { Config } from './config.js';
 import { callbackGreeting, linkAnswer, validCallbackSignature } from './callbacks.js';
 import { Coordinator } from './coordinator.js';
 import { captionText, DemoLinkStore } from './demo-links.js';
-import { CallRateLimiter, TOO_MANY_CALLS } from './guards.js';
+import { CallRateLimiter, DAILY_LIMIT_REACHED, DailyCallLimit, TOO_MANY_CALLS, type CallsSince } from './guards.js';
 import { providerFor } from './llm/provider.js';
 import { logTurn } from './metrics.js';
+import { safeToLog } from './phone.js';
 import { CallRegistry, handleRelaySocket, OWNER_FINISH_MS, type RelayDeps } from './relay.js';
 import { ownerGreeting, ownerKeyHandler, ownerSilence, ownerTools } from './tools/owner.js';
 import { renterDirectReply, renterDropped, renterTools, type PaymentLinkNotice } from './tools/renter.js';
@@ -212,6 +213,7 @@ export async function buildServer(
     limiter?: CallRateLimiter;
     tokenLimiter?: CallRateLimiter;
     demoLimiter?: CallRateLimiter;
+    callsSince?: CallsSince;
     waker?: BackendWaker;
   } = {},
 ): Promise<FastifyInstance> {
@@ -224,11 +226,20 @@ export async function buildServer(
     limiter = new CallRateLimiter(),
     tokenLimiter = new CallRateLimiter(TOKENS_PER_HOUR),
     demoLimiter = new CallRateLimiter(DEMO_CALLS_PER_HOUR),
+    callsSince,
     waker,
     ...relayOverrides
   } = overrides;
   const registry = relayOverrides.registry ?? new CallRegistry();
   const deps: RelayDeps = { ...defaultDeps(cfg, coordinator, demoLinks), ...relayOverrides, registry };
+  const dailyCalls = new DailyCallLimit(cfg.DAILY_CALL_LIMIT, {
+    callsSince,
+    onError: (error) => deps.logEvent({ event: 'daily_count_failed', message: safeToLog(error) }),
+  });
+  const refuseForToday = (callSid: string | undefined) => {
+    deps.logEvent({ event: 'daily_limit_reached', callSid });
+    return sayAndHangupTwiml(DAILY_LIMIT_REACHED);
+  };
   const pendingOwnerResolves = new Set<NodeJS.Timeout>();
   app.addHook('onClose', () => {
     for (const timer of pendingOwnerResolves) clearTimeout(timer);
@@ -243,6 +254,7 @@ export async function buildServer(
 
   app.get('/demo', async (_req, reply) => {
     backendWaker.wake('demo');
+    void dailyCalls.isFull();
     return reply.type('text/html; charset=utf-8').send(demoHtml);
   });
 
@@ -315,6 +327,10 @@ export async function buildServer(
       deps.logEvent({ event: 'token_rate_limited', role });
       return reply.code(429).send({ error: 'rate_limited' });
     }
+    if (role === 'renter' && query.placing === '1' && (await dailyCalls.isFull())) {
+      deps.logEvent({ event: 'daily_limit_reached', role });
+      return reply.code(429).send({ error: 'daily_limit' });
+    }
     const pair = typeof given === 'string' ? given : newPair();
     return reply.header('cache-control', 'no-store').send({ ...voiceToken(cfg, role, pair), pair });
   });
@@ -332,6 +348,7 @@ export async function buildServer(
       deps.logEvent({ event: 'call_rate_limited', callSid: params.CallSid });
       return reply.type('text/xml').send(sayAndHangupTwiml(TOO_MANY_CALLS));
     }
+    if (!(await dailyCalls.allow(params.CallSid ?? ''))) return reply.type('text/xml').send(refuseForToday(params.CallSid));
     backendWaker.wake('call');
     demoLinks.addEvent(pair, { step: 'assistant', detail: RENTER_GREETING });
     return reply.type('text/xml').send(renterTwiml(cfg, { ownerTarget: ownerTargetFor(pair) }));
@@ -345,6 +362,7 @@ export async function buildServer(
       deps.logEvent({ event: 'call_rate_limited', callSid: params.CallSid });
       return reply.type('text/xml').send(sayAndHangupTwiml(TOO_MANY_CALLS));
     }
+    if (!(await dailyCalls.allow(params.CallSid ?? ''))) return reply.type('text/xml').send(refuseForToday(params.CallSid));
     backendWaker.wake('call');
     return reply.type('text/xml').send(renterTwiml(cfg, {}));
   });

@@ -70,7 +70,7 @@ Assistant: The owner confirmed the car is free. I'm texting you the payment link
 - Working notes from the model are filtered out before they are spoken.
 - Phone numbers are read back digit by digit, and names the caller spells out are kept exactly.
 - Silence handling: a quiet caller is asked if they are still there, then the call ends.
-- Guards: 5 calls per hour per phone number, 20 calls per hour per open demo page, 5 minute call limit, a spoken "very busy" message when the models are rate limited, a 5 second backend timeout.
+- Guards: 5 calls per hour per phone number, 20 calls per hour per open demo page, 8 calls a day in total (`DAILY_CALL_LIMIT`, reset at midnight UTC), 5 minute call limit, a spoken "very busy" message when the models are rate limited, a 5 second backend timeout.
 - Backend wake-up ping when a call or the demo page starts, so a sleeping backend is ready by the time the caller asks for a car.
 
 ## Architecture
@@ -145,7 +145,7 @@ Production build: `npm run build`, then `npm start`. For Fly.io and the Twilio c
 | `src/backend/` | Client for the RentUrRide voice endpoints and the wake-up ping |
 | `src/relay.ts`, `src/server.ts` | The Conversation Relay WebSocket handler and the Fastify routes |
 | `src/coordinator.ts` | Matches the renter's wait to the owner's answer and handles late answers and call backs |
-| `src/guards.ts` | Per-caller call limit |
+| `src/guards.ts` | Per-caller and daily call limits |
 | `public/` | The browser demo page |
 | `scripts/` | `chat.ts` (text chat), `latency.ts` (latency run), `preview-demo.ts` (the demo page locally against the live service), `seed-demo.sql` (demo cars, run with `psql`) |
 | `test/` | Vitest tests |

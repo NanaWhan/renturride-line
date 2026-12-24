@@ -29,6 +29,7 @@ const schema = z.object({
   OWNER_TARGET_FOR_PHONE_CALLERS: ownerTarget.default('simulated'),
   TTS_PROVIDER: z.enum(['ElevenLabs', 'Google', 'Amazon']).default('ElevenLabs'),
   TTS_VOICE: z.string().min(1).default('21m00Tcm4TlvDq8ikWAM-flash_v2_5-0.88_0.75_0.85'),
+  DAILY_CALL_LIMIT: z.coerce.number().int().positive().default(8),
   CLIENT_IP_HEADER: z
     .string()
     .regex(/^[a-z0-9-]+$/, 'must be a lower-case header name')

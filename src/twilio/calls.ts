@@ -15,6 +15,9 @@ export type CreateCall = (params: {
 
 export type UpdateCall = (callSid: string, params: { status: 'canceled' }) => Promise<unknown>;
 
+export type ListCalls = (params: { startTimeAfter: Date; limit: number }) => Promise<{ sid: string; direction: string }[]>;
+
+const MOST_CALLS_LISTED = 200;
 const CALLABLE = /^(\+[1-9]\d{7,14}|client:[A-Za-z0-9_-]+)$/;
 const RING_SECONDS = 25;
 
@@ -26,6 +29,18 @@ function twilioCreateCall(cfg: Config): CreateCall {
 function twilioUpdateCall(cfg: Config): UpdateCall {
   const client = twilio(cfg.TWILIO_ACCOUNT_SID, cfg.TWILIO_AUTH_TOKEN);
   return (callSid, params) => client.calls(callSid).update(params);
+}
+
+function twilioListCalls(cfg: Config): ListCalls {
+  const client = twilio(cfg.TWILIO_ACCOUNT_SID, cfg.TWILIO_AUTH_TOKEN);
+  return (params) => client.calls.list(params);
+}
+
+export function inboundCallsSince(cfg: Config, list: ListCalls = twilioListCalls(cfg)): (since: Date) => Promise<string[]> {
+  return async (since) => {
+    const calls = await list({ startTimeAfter: since, limit: MOST_CALLS_LISTED });
+    return calls.filter(({ direction }) => direction === 'inbound').map(({ sid }) => sid);
+  };
 }
 
 export function callCanceller(cfg: Config, update: UpdateCall = twilioUpdateCall(cfg)): (callSid: string) => Promise<void> {
