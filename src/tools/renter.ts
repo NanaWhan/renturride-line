@@ -138,7 +138,7 @@ const searchArgs = z.object({
 
 const holdArgs = z.object({
   option: z.number().int().positive(),
-  carName: z.string().trim().min(1).optional(),
+  carName: z.string().trim().min(1),
   customerName: z.string().trim().min(1),
   pickupArea: z.string().trim().min(1),
   customerPhone: z.string().optional(),
@@ -289,28 +289,25 @@ export function renterTools(backend: RenterBackend, owner?: RenterOwnerLink): To
             pickupArea: { type: 'string' },
             customerPhone: { type: 'string', description: 'Only if the caller gave a different mobile number' },
           },
-          required: ['option', 'customerName', 'pickupArea'],
+          required: ['option', 'carName', 'customerName', 'pickupArea'],
         },
       },
       run: async (args, session, ctx) => {
         const parsed = holdArgs.safeParse(args);
-        if (!parsed.success) return 'Error: create_hold needs option, customerName and pickupArea.';
+        if (!parsed.success) return 'Error: create_hold needs option, carName, customerName and pickupArea.';
         const state = stateOf(session);
         const search = state.lastSearch;
         if (!search || search.options.length === 0) return 'Error: search for cars first, then hold one of the options.';
         let car = search.options[parsed.data.option - 1];
-        if (parsed.data.carName !== undefined) {
-          if (!car || !carMatches(car.name, parsed.data.carName)) {
-            const matched = search.options.filter((opt) => carMatches(opt.name, parsed.data.carName ?? ''));
-            if (matched.length === 1) {
-              car = matched[0];
-            } else {
-              const available = search.options.map((opt, idx) => `${idx + 1}: ${opt.name}`).join(', ');
-              return `Error: ${parsed.data.carName} does not match option ${parsed.data.option}. Current search options are ${available}. Pick the matching option.`;
-            }
+        const matched = search.options.filter((opt) => carMatches(opt.name, parsed.data.carName));
+        if (!matched.length || matched.some((opt) => opt.name !== car?.name)) car = matched.length === 1 ? matched[0] : undefined;
+        if (!car) {
+          const available = search.options.map((opt, idx) => `${idx + 1}: ${opt.name}`).join(', ');
+          if (new Set(matched.map((opt) => opt.name)).size > 1) {
+            return `Error: ${parsed.data.carName} fits more than one car. Current search options are ${available}. Ask the caller which one, then use its full name.`;
           }
+          return `Error: ${parsed.data.carName} does not match option ${parsed.data.option}. Current search options are ${available}. Pick the matching option.`;
         }
-        if (!car) return `Error: there is no option ${parsed.data.option}. Choose 1 to ${search.options.length}.`;
         const replies = userReplies(session);
         const userTurns = replies.length;
         if (state.missingPhoneAtUserTurns !== undefined && state.missingPhoneAtUserTurns === userTurns) {

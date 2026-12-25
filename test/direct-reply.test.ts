@@ -31,7 +31,8 @@ class FakeSocket extends EventEmitter {
 }
 
 const use = (name: string, args = {}): Step[] => [{ type: 'tool_calls', calls: [{ id: name, name, args }] }, done];
-const bookWith = (customerPhone: string) => use('create_hold', { option: 1, customerName: 'Trish', pickupArea: 'Osu', customerPhone });
+const bookWith = (customerPhone: string) =>
+  use('create_hold', { option: 1, carName: 'Honda Civic', customerName: 'Trish', pickupArea: 'Osu', customerPhone });
 
 function world(...steps: Step[][]) {
   let held = 0;
@@ -97,7 +98,7 @@ function world(...steps: Step[][]) {
     socket.receive({ type: 'interrupt', utteranceUntilInterrupt: heard, durationUntilInterruptMs: 900 });
   const search = () => tools.search_cars!.run({ start: '2027-01-11T10:00:00Z', end: '2027-01-13T18:00:00Z' }, session);
   const hold = (customerPhone: string) =>
-    tools.create_hold!.run({ option: 1, customerName: 'Trish', pickupArea: 'Osu', customerPhone }, session);
+    tools.create_hold!.run({ option: 1, carName: 'Honda Civic', customerName: 'Trish', pickupArea: 'Osu', customerPhone }, session);
   const seen = () => JSON.stringify(stream.mock.calls.at(-1)?.[0]);
   return {
     requestOwnerAnswer,

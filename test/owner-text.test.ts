@@ -297,7 +297,7 @@ describe('the owner text on the demo page', () => {
     );
     await tools.search_cars!.run({ start: request.start, end: request.end }, session);
     session.facts.customerPhone = '+233244000000';
-    await tools.create_hold!.run({ option: 1, customerName: 'Ama', pickupArea: 'Tema' }, session);
+    await tools.create_hold!.run({ option: 1, carName: 'Kia Rio', customerName: 'Ama', pickupArea: 'Tema' }, session);
     const waiting = tools.confirm_with_owner!.run({}, session);
     await tick(61_000);
     expect(await waiting).toContain('texted them a link');

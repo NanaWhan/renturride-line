@@ -109,7 +109,7 @@ function world() {
     };
     const call = connect('CA1', 'renter', watched);
     await renter.search_cars!.run({ start: '2026-12-25T10:00:00Z', end: '2026-12-27T10:00:00Z' }, call.session());
-    await renter.create_hold!.run({ option: 1, customerName: 'Ama', pickupArea: 'Osu' }, call.session());
+    await renter.create_hold!.run({ option: 1, carName: 'Toyota Corolla', customerName: 'Ama', pickupArea: 'Osu' }, call.session());
     call.socket.receive(prompt('Yes'));
     await tick(8000);
     return { ...call, seen, watched };
@@ -176,7 +176,7 @@ describe('when the owner answers after the wait', () => {
     const c = await w.waitingForOwner(calls('confirm_with_owner'), says('Another car?'));
     await tick(62_000);
     await w.coordinator.onLinkAnswer('b1', 'yes');
-    await w.renter.create_hold!.run({ option: 2, customerName: 'Ama', pickupArea: 'Osu' }, c.session());
+    await w.renter.create_hold!.run({ option: 2, carName: 'Kia Rio', customerName: 'Ama', pickupArea: 'Osu' }, c.session());
     expect(w.links).toEqual(['b1']);
     expect(w.cancelled).toEqual([]);
   });
@@ -187,7 +187,7 @@ describe('when the owner answers after the wait', () => {
     await tick(62_000);
     const cancel = vi.spyOn(w.backend, 'cancelHold');
     if (fails) cancel.mockRejectedValueOnce(new Error('offline'));
-    const reply = await w.renter.create_hold!.run({ option: 2, customerName: 'Ama', pickupArea: 'Osu' }, c.session());
+    const reply = await w.renter.create_hold!.run({ option: 2, carName: 'Kia Rio', customerName: 'Ama', pickupArea: 'Osu' }, c.session());
     expect(reply).toMatch(/^Held the Kia Rio/);
     expect(cancel.mock.calls).toEqual([['b1']]);
     await w.ownerSays('yes');

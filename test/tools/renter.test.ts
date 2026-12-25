@@ -116,7 +116,7 @@ describe('words the tools hand to the model', () => {
     const s = session();
     const tools = renterTools(backend, { onDemoEvent: (e: { detail: string }) => events.push(e.detail) } as never);
     await tools.search_cars!.run(searchArgs, s);
-    const text = await tools.create_hold!.run({ option: 1, customerName: 'Ama', pickupArea: 'Osu' }, s);
+    const text = await tools.create_hold!.run({ option: 1, carName: 'Toyota Corolla', customerName: 'Ama', pickupArea: 'Osu' }, s);
     expect(text).toContain('one thousand one hundred and two cedis and fifty pesewas in total to pay, insurance and fees included.');
     expect(events.at(-1)).toBe('Held Toyota Corolla 2019 for 30 min (GHS 1102.50)');
   });
@@ -124,7 +124,7 @@ describe('words the tools hand to the model', () => {
   it('paymentLinkResultSpellsTheReferenceAndTheNumberEnding', async () => {
     const { backend } = fakeBackend();
     const { tools, s } = await searched(backend);
-    await tools.create_hold!.run({ option: 1, customerName: 'Ama', pickupArea: 'Osu' }, s);
+    await tools.create_hold!.run({ option: 1, carName: 'Toyota Corolla', customerName: 'Ama', pickupArea: 'Osu' }, s);
     markOwnerYes(s, 'b1');
     const text = await tools.send_payment_link!.run({}, s);
     expect(text).toContain('number ending in four five six');
@@ -134,7 +134,7 @@ describe('words the tools hand to the model', () => {
 });
 
 describe('hold waits for a confirmed phone number', () => {
-  const hold = { option: 1, customerName: 'Ama', pickupArea: 'Osu', customerPhone: '0200000417' };
+  const hold = { option: 1, carName: 'Toyota Corolla', customerName: 'Ama', pickupArea: 'Osu', customerPhone: '0200000417' };
   const heard = 'zero two zero, zero zero zero, zero four one seven';
 
   async function start() {
@@ -275,7 +275,7 @@ describe('renter tools', () => {
   it('createHoldUsesCallSidIdempotencyKey', async () => {
     const { backend, calls } = fakeBackend();
     const { tools, s } = await searched(backend);
-    const text = await tools.create_hold!.run({ option: 2, customerName: 'Ama Mensah', pickupArea: 'Osu' }, s);
+    const text = await tools.create_hold!.run({ option: 2, carName: 'Honda Fit', customerName: 'Ama Mensah', pickupArea: 'Osu' }, s);
     expect(calls.at(-1)).toEqual({
       method: 'createHold',
       args: [
@@ -298,9 +298,9 @@ describe('renter tools', () => {
   it('holdForTheSameCarWithNewDatesGetsADifferentKey', async () => {
     const { backend, calls } = fakeBackend();
     const { tools, s } = await searched(backend);
-    await tools.create_hold!.run({ option: 1, customerName: 'Ama', pickupArea: 'Osu' }, s);
+    await tools.create_hold!.run({ option: 1, carName: 'Toyota Corolla', customerName: 'Ama', pickupArea: 'Osu' }, s);
     await tools.search_cars!.run({ ...searchArgs, start: '2026-12-18T10:00:00Z', end: '2026-12-20T18:00:00Z' }, s);
-    await tools.create_hold!.run({ option: 1, customerName: 'Ama', pickupArea: 'Osu' }, s);
+    await tools.create_hold!.run({ option: 1, carName: 'Toyota Corolla', customerName: 'Ama', pickupArea: 'Osu' }, s);
     const keys = calls.filter((c) => c.method === 'createHold').map((c) => (c.args[0] as { idempotencyKey: string }).idempotencyKey);
     expect(keys).toHaveLength(2);
     expect(keys[0]).not.toBe(keys[1]);
@@ -309,7 +309,10 @@ describe('renter tools', () => {
 
   it('createHoldNeedsASearchFirst', async () => {
     const { backend, calls } = fakeBackend();
-    const text = await renterTools(backend).create_hold!.run({ option: 1, customerName: 'Ama', pickupArea: 'Osu' }, session());
+    const text = await renterTools(backend).create_hold!.run(
+      { option: 1, carName: 'Toyota Corolla', customerName: 'Ama', pickupArea: 'Osu' },
+      session(),
+    );
     expect(text).toBe('Error: search for cars first, then hold one of the options.');
     expect(calls).toEqual([]);
   });
@@ -317,27 +320,33 @@ describe('renter tools', () => {
   it('createHoldRefusesUnknownOption', async () => {
     const { backend } = fakeBackend();
     const { tools, s } = await searched(backend);
-    expect(await tools.create_hold!.run({ option: 3, customerName: 'Ama', pickupArea: 'Osu' }, s)).toBe(
-      'Error: there is no option 3. Choose 1 to 2.',
+    expect(await tools.create_hold!.run({ option: 3, carName: 'Kia Rio', customerName: 'Ama', pickupArea: 'Osu' }, s)).toBe(
+      'Error: Kia Rio does not match option 3. Current search options are 1: Toyota Corolla 2019, 2: Honda Fit 2018. Pick the matching option.',
     );
   });
 
   it('createHoldAsksForPhoneWhenCallerIdIsNotAPhone', async () => {
     const { backend, calls } = fakeBackend();
     const { tools, s } = await searched(backend, session('client:renter-demo'));
-    const text = await tools.create_hold!.run({ option: 1, customerName: 'Ama', pickupArea: 'Osu' }, s);
+    const text = await tools.create_hold!.run({ option: 1, carName: 'Toyota Corolla', customerName: 'Ama', pickupArea: 'Osu' }, s);
     expect(text).toMatch(/^Error: I need the caller's mobile number/);
     expect(calls.map((c) => c.method)).toEqual(['searchCars']);
     readBack(s, '024 412 3456');
-    await tools.create_hold!.run({ option: 1, customerName: 'Ama', pickupArea: 'Osu', customerPhone: '024 412 3456' }, s);
+    await tools.create_hold!.run(
+      { option: 1, carName: 'Toyota Corolla', customerName: 'Ama', pickupArea: 'Osu', customerPhone: '024 412 3456' },
+      s,
+    );
     expect(calls.at(-1)?.args[0]).toMatchObject({ customerPhone: '+233244123456' });
   });
 
   it('createHoldRefusesSameTurnRetryAfterMissingPhone', async () => {
     const { backend, calls } = fakeBackend();
     const { tools, s } = await searched(backend, session('client:renter-demo'));
-    await tools.create_hold!.run({ option: 1, customerName: 'Ama', pickupArea: 'Osu' }, s);
-    const retry = await tools.create_hold!.run({ option: 1, customerName: 'Ama', pickupArea: 'Osu', customerPhone: '0244998877' }, s);
+    await tools.create_hold!.run({ option: 1, carName: 'Toyota Corolla', customerName: 'Ama', pickupArea: 'Osu' }, s);
+    const retry = await tools.create_hold!.run(
+      { option: 1, carName: 'Toyota Corolla', customerName: 'Ama', pickupArea: 'Osu', customerPhone: '0244998877' },
+      s,
+    );
     expect(retry).toMatch(/^Error: stop and ask the caller for their mobile number/);
     expect(calls.map((c) => c.method)).toEqual(['searchCars']);
   });
@@ -347,7 +356,10 @@ describe('renter tools', () => {
     const { tools, s } = await searched(backend, session('client:renter-demo'));
     for (const fake of ['0241234567', '0240000000', '0201111111']) {
       s.history.push({ role: 'user', content: 'turn' });
-      const text = await tools.create_hold!.run({ option: 1, customerName: 'Ama', pickupArea: 'Osu', customerPhone: fake }, s);
+      const text = await tools.create_hold!.run(
+        { option: 1, carName: 'Toyota Corolla', customerName: 'Ama', pickupArea: 'Osu', customerPhone: fake },
+        s,
+      );
       expect(text).toMatch(/placeholder number/i);
     }
     expect(calls.map((c) => c.method)).toEqual(['searchCars']);
@@ -356,7 +368,7 @@ describe('renter tools', () => {
   it('holdConflictIsSpeakable', async () => {
     const { backend } = fakeBackend({ createHold: async () => ({ ok: false, code: 'unavailable' }) });
     const { tools, s } = await searched(backend);
-    expect(await tools.create_hold!.run({ option: 1, customerName: 'Ama', pickupArea: 'Osu' }, s)).toBe(
+    expect(await tools.create_hold!.run({ option: 1, carName: 'Toyota Corolla', customerName: 'Ama', pickupArea: 'Osu' }, s)).toBe(
       'That car was just taken by someone else. Offer the caller another option.',
     );
   });
@@ -364,7 +376,7 @@ describe('renter tools', () => {
   it('sendPaymentLinkRefusedWithoutOwnerYes', async () => {
     const { backend, calls } = fakeBackend();
     const { tools, s } = await searched(backend);
-    await tools.create_hold!.run({ option: 1, customerName: 'Ama', pickupArea: 'Osu' }, s);
+    await tools.create_hold!.run({ option: 1, carName: 'Toyota Corolla', customerName: 'Ama', pickupArea: 'Osu' }, s);
     const text = await tools.send_payment_link!.run({}, s);
     expect(text).toBe('Not sent: the owner has not confirmed the car yet.');
     expect(calls.map((c) => c.method)).not.toContain('paymentLink');
@@ -379,7 +391,7 @@ describe('renter tools', () => {
   it('sendPaymentLinkAfterOwnerYes', async () => {
     const { backend, calls } = fakeBackend();
     const { tools, s } = await searched(backend);
-    await tools.create_hold!.run({ option: 1, customerName: 'Ama', pickupArea: 'Osu' }, s);
+    await tools.create_hold!.run({ option: 1, carName: 'Toyota Corolla', customerName: 'Ama', pickupArea: 'Osu' }, s);
     markOwnerYes(s, 'b1');
     const text = await tools.send_payment_link!.run({}, s);
     expect(calls).toContainEqual({ method: 'paymentLink', args: ['b1'] });
@@ -493,7 +505,7 @@ async function held(owner: RenterOwnerLink, backend = fakeBackend().backend) {
   const tools = renterTools(backend, owner);
   const s = session();
   await tools.search_cars!.run(searchArgs, s);
-  await tools.create_hold!.run({ option: 1, customerName: 'Ama Mensah', pickupArea: 'Osu' }, s);
+  await tools.create_hold!.run({ option: 1, carName: 'Toyota Corolla', customerName: 'Ama Mensah', pickupArea: 'Osu' }, s);
   return { tools, s };
 }
 
@@ -509,7 +521,7 @@ describe('cars already taken on this call are not offered again', () => {
   async function heldCorolla(overrides: Partial<RenterBackend> = {}) {
     const { backend } = fakeBackend({ searchCars: async () => ({ ok: true, value: [corolla, fit, camry] }), ...overrides });
     const { tools, s } = await searched(backend);
-    const result = await tools.create_hold!.run({ option: 1, customerName: 'Ama', pickupArea: 'East Legon' }, s);
+    const result = await tools.create_hold!.run({ option: 1, carName: 'Toyota Corolla', customerName: 'Ama', pickupArea: 'East Legon' }, s);
     return { tools, s, result };
   }
 
@@ -523,10 +535,10 @@ describe('cars already taken on this call are not offered again', () => {
 
   it('aPaidCarStaysOffTheListWhenAnotherIsBooked', async () => {
     const { tools, s } = await heldCorolla();
-    await tools.create_hold!.run({ option: 2, customerName: 'Ama', pickupArea: 'East Legon' }, s);
+    await tools.create_hold!.run({ option: 2, carName: 'Honda Fit', customerName: 'Ama', pickupArea: 'East Legon' }, s);
     expect(s.facts.onlyCarsLeftToOffer).toContain('Toyota Camry 2021');
     expect(s.facts.onlyCarsLeftToOffer).not.toMatch(/Corolla|Fit/);
-    await tools.create_hold!.run({ option: 3, customerName: 'Ama', pickupArea: 'East Legon' }, s);
+    await tools.create_hold!.run({ option: 3, carName: 'Toyota Camry', customerName: 'Ama', pickupArea: 'East Legon' }, s);
     expect(s.facts.onlyCarsLeftToOffer).toMatch(/^none/);
   });
 
@@ -549,8 +561,8 @@ describe('cars already taken on this call are not offered again', () => {
 });
 
 describe('saving and replacing a hold', () => {
-  const first = { option: 1, customerName: 'Ama', pickupArea: 'Osu' };
-  const second = { ...first, option: 2 };
+  const first = { option: 1, carName: 'Toyota Corolla', customerName: 'Ama', pickupArea: 'Osu' };
+  const second = { ...first, option: 2, carName: 'Honda Fit' };
   const saved = (bookingId: string) => ({
     ok: true as const,
     value: { bookingId, holdExpiresAt: '', totalAmount: 900, totalToPay: 1102.5 },
@@ -960,7 +972,10 @@ describe('confirm_with_owner', () => {
     const s = session('client:renter-demo');
     await tools.search_cars!.run(searchArgs, s);
     readBack(s, '0244123456');
-    await tools.create_hold!.run({ option: 1, customerName: 'Ama', pickupArea: 'Osu', customerPhone: '0244123456' }, s);
+    await tools.create_hold!.run(
+      { option: 1, carName: 'Toyota Corolla', customerName: 'Ama', pickupArea: 'Osu', customerPhone: '0244123456' },
+      s,
+    );
     await tools.confirm_with_owner!.run({}, s, ctx().ctx);
     await tools.schedule_callback!.run({}, s);
     expect(f.callbacks).toEqual([{ bookingId: 'b1', target: 'client:renter-demo' }]);
@@ -1051,6 +1066,47 @@ describe('confirm_with_owner', () => {
     expect(s.facts.customerPhone).toBe('+233244123456');
   });
 
+  it('holdsNothingWhenTheNameFitsTwoDifferentCars', async () => {
+    const createHold = vi.fn(async () => ({
+      ok: true as const,
+      value: { bookingId: 'b1', holdExpiresAt: '', totalAmount: 1, totalToPay: 1 },
+    }));
+    const camry = { ...corolla, vehicleId: 'v-camry', name: 'Toyota Camry 2021' };
+    const { backend } = fakeBackend({ createHold, searchCars: async () => ({ ok: true, value: [corolla, camry] }) });
+    const { tools, s } = await searched(backend);
+    const hold = (carName: string) => tools.create_hold!.run({ option: 1, carName, customerName: 'Trish', pickupArea: 'Osu' }, s);
+    expect(await hold('Toyota')).toBe(
+      'Error: Toyota fits more than one car. Current search options are 1: Toyota Corolla 2019, 2: Toyota Camry 2021. Ask the caller which one, then use its full name.',
+    );
+    expect(createHold).not.toHaveBeenCalled();
+    expect(await hold('Toyota Corolla')).toMatch(/^Held the Toyota Corolla 2019/);
+  });
+
+  it('usesTheOptionNumberWhenTwoCarsShareTheSameName', async () => {
+    const twin = { ...corolla, vehicleId: 'v-twin' };
+    const { backend, calls } = fakeBackend({ searchCars: async () => ({ ok: true, value: [corolla, twin] }) });
+    const { tools, s } = await searched(backend);
+    await tools.create_hold!.run({ option: 2, carName: 'Toyota Corolla 2019', customerName: 'Trish', pickupArea: 'Osu' }, s);
+    expect(calls.at(-1)).toMatchObject({ method: 'createHold', args: [{ vehicleId: 'v-twin' }] });
+  });
+
+  it('holdsNothingWithoutTheCarName', async () => {
+    const createHold = vi.fn();
+    const b = fakeBackend({ createHold });
+    const tools = renterTools(b.backend);
+    const s = session();
+    await tools.search_cars!.run(searchArgs, s);
+    for (const carName of [undefined, '', '   ']) {
+      const text = await tools.create_hold!.run(
+        { option: 1, ...(carName === undefined ? {} : { carName }), customerName: 'Trish', pickupArea: 'Osu' },
+        s,
+      );
+      expect(text).toBe('Error: create_hold needs option, carName, customerName and pickupArea.');
+    }
+    expect(createHold).not.toHaveBeenCalled();
+    expect(tools.create_hold!.spec.parameters).toMatchObject({ required: ['option', 'carName', 'customerName', 'pickupArea'] });
+  });
+
   it('createHoldRejectsUnknownCarName', async () => {
     const b = fakeBackend();
     const tools = renterTools(b.backend);
@@ -1082,7 +1138,10 @@ describe('confirm_with_owner', () => {
     const s = session('client:renter-demo');
     await tools.search_cars!.run(searchArgs, s);
     readBack(s, '0209998512');
-    await tools.create_hold!.run({ option: 1, customerName: 'Trish', pickupArea: 'Osu', customerPhone: '0209998512' }, s);
+    await tools.create_hold!.run(
+      { option: 1, carName: 'Toyota Corolla', customerName: 'Trish', pickupArea: 'Osu', customerPhone: '0209998512' },
+      s,
+    );
     await tools.confirm_with_owner!.run({}, s, ctx().ctx);
     const linkMsg = await tools.send_payment_link!.run({}, s);
     expect(linkMsg).toContain('Booking reference is RR-2045');
@@ -1103,7 +1162,8 @@ describe('a phone number the caller did not agree to is never used', () => {
   async function hold(lines: Line[], customerPhone: string, before?: (run: () => Promise<string>, s: CallSession) => Promise<void>) {
     const { backend, calls } = fakeBackend();
     const { tools, s } = await searched(backend, session('client:renter-1'));
-    const run = () => tools.create_hold!.run({ option: 1, customerName: 'Ama', pickupArea: 'Osu', customerPhone }, s);
+    const run = () =>
+      tools.create_hold!.run({ option: 1, carName: 'Toyota Corolla', customerName: 'Ama', pickupArea: 'Osu', customerPhone }, s);
     await before?.(run, s);
     for (const [role, content] of lines) s.history.push({ role, content });
     const text = await run();
@@ -1189,7 +1249,7 @@ describe('a search the caller talked over', () => {
     await next;
     waiting[0]!();
     await slow;
-    await tools.create_hold!.run({ option: 1, customerName: 'Ama', pickupArea: 'Osu' }, s);
+    await tools.create_hold!.run({ option: 1, carName: 'Toyota Corolla', customerName: 'Ama', pickupArea: 'Osu' }, s);
     expect(calls.at(-1)?.args[0]).toMatchObject({ start: '2026-12-28T10:00:00Z', end: '2026-12-30T10:00:00Z' });
   });
 });
@@ -1203,7 +1263,10 @@ describe('other bookings on a number the caller only typed in', () => {
     const { backend } = fakeBackend({ bookingsByPhone: async () => ({ ok: true, value }) });
     const { tools, s } = await searched(backend, session('client:renter-1'));
     readBack(s, '0209998512');
-    await tools.create_hold!.run({ option: 1, customerName: 'Ama', pickupArea: 'Osu', customerPhone: '0209998512' }, s);
+    await tools.create_hold!.run(
+      { option: 1, carName: 'Toyota Corolla', customerName: 'Ama', pickupArea: 'Osu', customerPhone: '0209998512' },
+      s,
+    );
     return { tools, s };
   }
 

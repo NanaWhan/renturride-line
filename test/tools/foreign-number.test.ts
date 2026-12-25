@@ -53,7 +53,7 @@ async function booked(phone: string, onPage: boolean, outcome: WaitResult['outco
   s.facts.callerPhone = phone;
   if (onPage) s.facts.ownerTarget = PAGE;
   await tools.search_cars!.run({ start: '2026-12-11T10:00:00Z', end: '2026-12-13T18:00:00Z' }, s);
-  const hold = await tools.create_hold!.run({ option: 1, customerName: 'Trish', pickupArea: 'Osu' }, s);
+  const hold = await tools.create_hold!.run({ option: 1, carName: 'Kia Rio', customerName: 'Trish', pickupArea: 'Osu' }, s);
   await tools.confirm_with_owner!.run({}, s, { say: () => undefined, signal: new AbortController().signal });
   return { tools, s, hold, requests, delivery };
 }
@@ -120,7 +120,10 @@ describe('how the payment link reaches each caller', () => {
       { role: 'assistant', content: 'I have 0244123456. Is that right?' },
       { role: 'user', content: 'yes' },
     );
-    const again = await tools.create_hold!.run({ option: 1, customerName: 'Trish', pickupArea: 'Osu', customerPhone: '0244123456' }, s);
+    const again = await tools.create_hold!.run(
+      { option: 1, carName: 'Kia Rio', customerName: 'Trish', pickupArea: 'Osu', customerPhone: '0244123456' },
+      s,
+    );
     expect(again).toMatch(/^Held the Kia Rio 2018/);
     expect(await tools.send_payment_link!.run({}, s)).toMatch(expected);
   });
@@ -138,7 +141,10 @@ describe('how the payment link reaches each caller', () => {
       s.facts.ownerTarget = PAGE;
       await tools.search_cars!.run({ start: '2026-12-11T10:00:00Z', end: '2026-12-13T18:00:00Z' }, s);
       s.history.push({ role: 'user', content: customerPhone });
-      const text = await tools.create_hold!.run({ option: 1, customerName: 'Emma', pickupArea: 'Osu', customerPhone }, s);
+      const text = await tools.create_hold!.run(
+        { option: 1, carName: 'Kia Rio', customerName: 'Emma', pickupArea: 'Osu', customerPhone },
+        s,
+      );
       expect(text).toMatch(/which country the number is from/);
       expect(text).toMatch(/plus sign and the country code/);
     },
@@ -156,7 +162,10 @@ describe('how the payment link reaches each caller', () => {
       { role: 'assistant', content: 'So plus four four, seven seven zero zero, nine zero zero, one two three. Is that right?' },
       { role: 'user', content: 'Yes' },
     );
-    const text = await tools.create_hold!.run({ option: 1, customerName: 'Emma', pickupArea: 'Osu', customerPhone: '+447700900123' }, s);
+    const text = await tools.create_hold!.run(
+      { option: 1, carName: 'Kia Rio', customerName: 'Emma', pickupArea: 'Osu', customerPhone: '+447700900123' },
+      s,
+    );
     expect(text).toMatch(/^Held the Kia Rio 2018/);
     expect(s.facts.customerPhone).toBe('+447700900123');
   });
@@ -166,7 +175,11 @@ describe('how the payment link reaches each caller', () => {
     const s = new CallSession('CA1', 'renter');
     s.facts.ownerTarget = PAGE;
     await tools.search_cars!.run({ start: '2026-12-11T10:00:00Z', end: '2026-12-13T18:00:00Z' }, s);
-    const hold = () => tools.create_hold!.run({ option: 1, customerName: 'Camille', pickupArea: 'Osu', customerPhone: '+33612345678' }, s);
+    const hold = () =>
+      tools.create_hold!.run(
+        { option: 1, carName: 'Kia Rio', customerName: 'Camille', pickupArea: 'Osu', customerPhone: '+33612345678' },
+        s,
+      );
     s.history.push(
       { role: 'user', content: '06 12 34 56 78' },
       { role: 'assistant', content: 'zero six, one two, three four, five six, seven eight. Is that correct?' },
