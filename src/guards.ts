@@ -3,6 +3,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 export const CALLS_PER_HOUR = 5;
 export const TOO_MANY_CALLS = 'Sorry, too many calls from this number. Please try again later.';
 export const DAILY_LIMIT_REACHED = 'Sorry, this demo has used up its calls for today. Please try again tomorrow. Goodbye.';
+export const OUT_OF_CREDIT = 'Sorry, this demo has run out of phone credit. You can still watch the sample call on the demo page. Goodbye.';
 
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -105,6 +106,51 @@ export class DailyCallLimit {
     } catch (error) {
       if (day === this.day) this.counting = undefined;
       this.options.onError?.(error);
+    }
+  }
+}
+
+export interface Balance {
+  amount: number;
+  currency: string;
+}
+
+const ONE_BOOKING_USD = 0.35;
+const BALANCE_MAX_AGE_MS = 60 * 1000;
+
+interface CreditCheckOptions {
+  balance?: (() => Promise<Balance>) | undefined;
+  onError?: (error: unknown) => void;
+  waitMs?: number;
+}
+
+export class CreditCheck {
+  private read: { at: number; out: Promise<boolean> } | undefined;
+
+  constructor(private readonly options: CreditCheckOptions) {}
+
+  async isOut(now = Date.now()): Promise<boolean> {
+    const { balance, waitMs = LONGEST_COUNT_MS } = this.options;
+    if (!balance) return false;
+    if (!this.read || now - this.read.at >= BALANCE_MAX_AGE_MS) this.read = { at: now, out: this.readInTime(balance, waitMs) };
+    return this.read.out;
+  }
+
+  private async readInTime(balance: () => Promise<Balance>, waitMs: number): Promise<boolean> {
+    let timer: NodeJS.Timeout | undefined;
+    const tooSlow = new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(false), waitMs)));
+    const out = await Promise.race([this.readBalance(balance), tooSlow]);
+    clearTimeout(timer);
+    return out;
+  }
+
+  private async readBalance(balance: () => Promise<Balance>): Promise<boolean> {
+    try {
+      const { amount, currency } = await balance();
+      return currency === 'USD' && amount < ONE_BOOKING_USD;
+    } catch (error) {
+      this.options.onError?.(error);
+      return false;
     }
   }
 }

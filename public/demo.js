@@ -521,6 +521,9 @@
             if (body.codeNeeded) askForCode();
             return body.token;
           }
+          if (body.error === 'out_of_credit') {
+            throw new Error('The phone credit for this demo is used up. You can still watch the sample call.');
+          }
           if (res.status === 503) {
             var notConfigured = new Error('Live calls are off on this server. You can still watch the sample call.');
             notConfigured.code = 'demo_not_configured';

@@ -1,5 +1,6 @@
 import twilio from 'twilio';
 import type { Config } from '../config.js';
+import type { Balance } from '../guards.js';
 import { maskPhone } from '../phone.js';
 
 export type CreateCall = (params: {
@@ -16,6 +17,8 @@ export type CreateCall = (params: {
 export type UpdateCall = (callSid: string, params: { status: 'canceled' }) => Promise<unknown>;
 
 export type ListCalls = (params: { startTimeAfter: Date; limit: number }) => Promise<{ sid: string; direction: string }[]>;
+
+export type FetchBalance = () => Promise<{ balance: string; currency: string }>;
 
 const MOST_CALLS_LISTED = 200;
 const CALLABLE = /^(\+[1-9]\d{7,14}|client:[A-Za-z0-9_-]+)$/;
@@ -34,6 +37,18 @@ function twilioUpdateCall(cfg: Config): UpdateCall {
 function twilioListCalls(cfg: Config): ListCalls {
   const client = twilio(cfg.TWILIO_ACCOUNT_SID, cfg.TWILIO_AUTH_TOKEN);
   return (params) => client.calls.list(params);
+}
+
+function twilioFetchBalance(cfg: Config): FetchBalance {
+  const client = twilio(cfg.TWILIO_ACCOUNT_SID, cfg.TWILIO_AUTH_TOKEN);
+  return () => client.api.v2010.account.balance.fetch();
+}
+
+export function accountBalance(cfg: Config, fetch: FetchBalance = twilioFetchBalance(cfg)): () => Promise<Balance> {
+  return async () => {
+    const { balance, currency } = await fetch();
+    return { amount: Number.parseFloat(balance), currency };
+  };
 }
 
 export function inboundCallsSince(cfg: Config, list: ListCalls = twilioListCalls(cfg)): (since: Date) => Promise<string[]> {

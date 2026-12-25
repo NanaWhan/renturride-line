@@ -193,6 +193,19 @@ describe('the demo page', () => {
     expect(page.phones).toEqual(['listens owner-A']);
   });
 
+  it('saysThePhoneCreditIsUsedUpAndPlacesNoCall', async () => {
+    const token = tokens([{ pair: 'A', after: 10 }]);
+    const page = open((url) =>
+      url.searchParams.get('placing') === '1' ? { after: 10, status: 503, body: { error: 'out_of_credit' } } : token(url),
+    );
+    await tick(100);
+    page.byId('renter-call').click();
+    await tick(100);
+    expect(page.byId('renter-idle').textContent).toBe('The phone credit for this demo is used up. You can still watch the sample call.');
+    expect(page.byId('renter-call').disabled).toBe(false);
+    expect(page.phones).toEqual(['listens owner-A']);
+  });
+
   it('asksForRoomOnlyWhenACallIsPlaced', async () => {
     const asked: string[] = [];
     const token = tokens([{ pair: 'A', after: 300 }]);

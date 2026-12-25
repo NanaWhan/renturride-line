@@ -12,7 +12,17 @@ import type { Config } from './config.js';
 import { callbackGreeting, linkAnswer, validCallbackSignature } from './callbacks.js';
 import { Coordinator } from './coordinator.js';
 import { captionText, DemoLinkStore } from './demo-links.js';
-import { accessCodeMatches, CallRateLimiter, DAILY_LIMIT_REACHED, DailyCallLimit, TOO_MANY_CALLS, type CallsSince } from './guards.js';
+import {
+  accessCodeMatches,
+  CallRateLimiter,
+  CreditCheck,
+  DAILY_LIMIT_REACHED,
+  DailyCallLimit,
+  OUT_OF_CREDIT,
+  TOO_MANY_CALLS,
+  type Balance,
+  type CallsSince,
+} from './guards.js';
 import { providerFor } from './llm/provider.js';
 import { logTurn } from './metrics.js';
 import { safeToLog } from './phone.js';
@@ -214,6 +224,7 @@ export async function buildServer(
     tokenLimiter?: CallRateLimiter;
     demoLimiter?: CallRateLimiter;
     callsSince?: CallsSince;
+    balance?: () => Promise<Balance>;
     waker?: BackendWaker;
   } = {},
 ): Promise<FastifyInstance> {
@@ -227,6 +238,7 @@ export async function buildServer(
     tokenLimiter = new CallRateLimiter(TOKENS_PER_HOUR),
     demoLimiter = new CallRateLimiter(DEMO_CALLS_PER_HOUR),
     callsSince,
+    balance,
     waker,
     ...relayOverrides
   } = overrides;
@@ -236,7 +248,16 @@ export async function buildServer(
     callsSince,
     onError: (error) => deps.logEvent({ event: 'daily_count_failed', message: safeToLog(error) }),
   });
-  const refuseForToday = (callSid: string | undefined) => {
+  const credit = new CreditCheck({
+    balance,
+    onError: (error) => deps.logEvent({ event: 'balance_failed', message: safeToLog(error) }),
+  });
+  const refusal = async (callSid: string | undefined): Promise<string | undefined> => {
+    if (await credit.isOut()) {
+      deps.logEvent({ event: 'out_of_credit', callSid });
+      return sayAndHangupTwiml(OUT_OF_CREDIT);
+    }
+    if (await dailyCalls.allow(callSid ?? '')) return undefined;
     deps.logEvent({ event: 'daily_limit_reached', callSid });
     return sayAndHangupTwiml(DAILY_LIMIT_REACHED);
   };
@@ -255,6 +276,7 @@ export async function buildServer(
   app.get('/demo', async (_req, reply) => {
     backendWaker.wake('demo');
     void dailyCalls.isFull();
+    void credit.isOut();
     return reply.header('cache-control', 'no-cache').type('text/html; charset=utf-8').send(demoHtml);
   });
 
@@ -337,6 +359,10 @@ export async function buildServer(
       deps.logEvent({ event: 'access_code_refused', role });
       return reply.code(401).send({ error: 'access_code' });
     }
+    if (placing && (await credit.isOut())) {
+      deps.logEvent({ event: 'out_of_credit', role });
+      return reply.code(503).send({ error: 'out_of_credit' });
+    }
     if (placing && (await dailyCalls.isFull())) {
       deps.logEvent({ event: 'daily_limit_reached', role });
       return reply.code(429).send({ error: 'daily_limit' });
@@ -359,7 +385,8 @@ export async function buildServer(
       deps.logEvent({ event: 'call_rate_limited', callSid: params.CallSid });
       return reply.type('text/xml').send(sayAndHangupTwiml(TOO_MANY_CALLS));
     }
-    if (!(await dailyCalls.allow(params.CallSid ?? ''))) return reply.type('text/xml').send(refuseForToday(params.CallSid));
+    const refused = await refusal(params.CallSid);
+    if (refused) return reply.type('text/xml').send(refused);
     backendWaker.wake('call');
     demoLinks.addEvent(pair, { step: 'assistant', detail: RENTER_GREETING });
     return reply.type('text/xml').send(renterTwiml(cfg, { ownerTarget: ownerTargetFor(pair) }));
@@ -373,7 +400,8 @@ export async function buildServer(
       deps.logEvent({ event: 'call_rate_limited', callSid: params.CallSid });
       return reply.type('text/xml').send(sayAndHangupTwiml(TOO_MANY_CALLS));
     }
-    if (!(await dailyCalls.allow(params.CallSid ?? ''))) return reply.type('text/xml').send(refuseForToday(params.CallSid));
+    const refused = await refusal(params.CallSid);
+    if (refused) return reply.type('text/xml').send(refused);
     backendWaker.wake('call');
     return reply.type('text/xml').send(renterTwiml(cfg, {}));
   });
